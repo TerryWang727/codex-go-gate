@@ -1,0 +1,216 @@
+// Package gate runs an ordered, fail-fast set of Go checks.
+package gate
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/TerryWang727/codex-go-gate/internal/runner"
+	"github.com/TerryWang727/codex-go-gate/internal/scope"
+)
+
+type Options struct {
+	Changed  bool
+	Base     string
+	Race     bool
+	MinCover float64
+}
+
+type Check struct {
+	Name       string `json:"name"`
+	Status     string `json:"status"`
+	DurationMS int64  `json:"duration_ms"`
+	Output     string `json:"output,omitempty"`
+}
+
+type Report struct {
+	Status string     `json:"status"`
+	Scope  scope.Plan `json:"scope"`
+	Checks []Check    `json:"checks"`
+	Error  string     `json:"error,omitempty"`
+}
+
+func (r *Report) problem(err error) {
+	r.Status = "error"
+	r.Error = err.Error()
+}
+
+func (r *Report) step(name string, run func() (string, error)) bool {
+	start := time.Now()
+	output, err := run()
+	c := Check{Name: name, Status: "pass", DurationMS: time.Since(start).Milliseconds(), Output: strings.TrimSpace(output)}
+	if err != nil {
+		c.Status, r.Status = "fail", "fail"
+		c.Output = strings.TrimSpace(c.Output + "\n" + err.Error())
+	}
+	r.Checks = append(r.Checks, c)
+	return err == nil
+}
+
+// Run expects a Go module root. Skip only when change detection found no work.
+func Run(ctx context.Context, dir string, opt Options) (r Report) {
+	r.Checks = []Check{}
+	plan, err := scope.Resolve(ctx, dir, opt.Changed, opt.Base)
+	if err != nil {
+		r.problem(err)
+		return
+	}
+	r.Scope = plan
+	if len(plan.Packages) == 0 {
+		if opt.Changed && len(plan.Files) == 0 {
+			r.Status = "skipped"
+		} else {
+			r.problem(errors.New("no packages selected"))
+		}
+		return
+	}
+	if len(plan.Files) == 0 {
+		r.problem(errors.New("no Go sources found in this module"))
+		return
+	}
+	if !r.step("gofmt", func() (string, error) {
+		// Batch file names so large modules do not exceed OS argument limits.
+		for files := plan.Files; len(files) > 0; {
+			args := []string{"-l"}
+			for size := 0; len(files) > 0 && size < 12000; {
+				size += len(files[0]) + 3
+				args = append(args, "./"+files[0])
+				files = files[1:]
+			}
+			out, err := command(ctx, dir, "gofmt", args...)
+			if err != nil {
+				return out, err
+			}
+			if out != "" {
+				return out, errors.New("run gofmt -w on the listed files")
+			}
+		}
+		return "", nil
+	}) {
+		return
+	}
+	if !r.step("vet", func() (string, error) {
+		return command(ctx, dir, "go", append([]string{"vet", "-mod=readonly"}, plan.Packages...)...)
+	}) {
+		return
+	}
+
+	args := []string{"test", "-mod=readonly", "-count=1"}
+	if opt.Race {
+		args = append(args, "-race")
+	}
+	var profile string
+	if opt.MinCover > 0 {
+		tmp, err := os.MkdirTemp("", "go-gate-")
+		if err != nil {
+			r.problem(err)
+			return
+		}
+		defer func() {
+			if err := os.RemoveAll(tmp); err != nil {
+				r.problem(err)
+			}
+		}()
+		profile = filepath.Join(tmp, "coverage.out")
+		args = append(args, "-coverprofile="+profile)
+	}
+	if !r.step("test", func() (string, error) {
+		return command(ctx, dir, "go", append(args, plan.Packages...)...)
+	}) {
+		return
+	}
+	if profile != "" && !r.step("coverage", func() (string, error) {
+		file, err := os.Open(profile)
+		if err != nil {
+			return "", err
+		}
+		defer file.Close()
+		return coverage(file, opt.MinCover)
+	}) {
+		return
+	}
+	r.Status = "pass"
+	return
+}
+
+// Compare exact statement counts instead of rounded per-package percentages.
+// The location can contain spaces and drive letters, so read from the right.
+func coverage(reader io.Reader, minCover float64) (string, error) {
+	lines := bufio.NewScanner(reader)
+	if !lines.Scan() || !strings.HasPrefix(lines.Text(), "mode: ") {
+		return "", errors.New("missing Go coverage header")
+	}
+	var hit, total uint64
+	for lines.Scan() {
+		fields := strings.Fields(lines.Text())
+		n := len(fields)
+		if n < 3 {
+			return "", errors.New("malformed coverage record")
+		}
+		statements, err := strconv.ParseUint(fields[n-2], 10, 32)
+		if err != nil {
+			return "", err
+		}
+		count, err := strconv.ParseUint(fields[n-1], 10, 64)
+		if err != nil {
+			return "", err
+		}
+		total += statements
+		if count > 0 {
+			hit += statements
+		}
+	}
+	if err := lines.Err(); err != nil {
+		return "", err
+	}
+	if total == 0 {
+		return "", errors.New("no statements measured")
+	}
+	percent := 100 * float64(hit) / float64(total)
+	summary := fmt.Sprintf("%.3f%% (%d/%d statements), minimum %g%%", percent, hit, total, minCover)
+	if percent < minCover {
+		return summary, errors.New("coverage below threshold")
+	}
+	return summary, nil
+}
+
+// Keep the end of large test logs without buffering an entire build.
+type tail []byte
+
+const outputLimit = 64 << 10
+
+func (b *tail) Write(p []byte) (int, error) {
+	n := len(p)
+	if n >= outputLimit {
+		*b = append((*b)[:0], p[n-outputLimit:]...)
+	} else {
+		if drop := len(*b) + n - outputLimit; drop > 0 {
+			*b = (*b)[drop:]
+		}
+		*b = append(*b, p...)
+	}
+	return n, nil
+}
+
+func command(ctx context.Context, dir, name string, args ...string) (string, error) {
+	cmd := runner.New(ctx, dir, name, args...)
+	var output tail
+	cmd.Stdout, cmd.Stderr = &output, &output
+	err := cmd.Run()
+	out := string(output)
+	if len(output) == outputLimit {
+		out = "[last 64 KiB]\n" + out
+	}
+	if ctx.Err() != nil {
+		return out, ctx.Err()
+	}
+	return out, err
+}

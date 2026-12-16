@@ -1,0 +1,118 @@
+# codex-go-gate
+
+[![CI](https://github.com/TerryWang727/codex-go-gate/actions/workflows/ci.yml/badge.svg)](https://github.com/TerryWang727/codex-go-gate/actions/workflows/ci.yml)
+[中文说明](README.zh-CN.md) · [Releases](https://github.com/TerryWang727/codex-go-gate/releases) · [MIT](LICENSE)
+
+Run the same Go checks from your terminal, Codex, and GitHub Actions.
+During development, test the packages touched by a change and the packages
+that import them. Before merging, check the whole module.
+
+For example, a change in `lib/tax` might break a caller in `checkout` or a
+test in `invoice`. The gate follows those imports, including test-only edges.
+An unrelated `search` package can wait for the full run.
+
+## Quick start
+
+Requires Go 1.23+ with `gofmt` on PATH. Install Git for change detection.
+The CLI uses only the Go standard library. Codex and an API key are optional.
+
+```sh
+go install github.com/TerryWang727/codex-go-gate@v0.1.0
+# With the default Go installation directory
+export PATH="$(go env GOPATH)/bin:$PATH"
+
+# From the directory containing your project's go.mod
+codex-go-gate doctor
+codex-go-gate check
+```
+
+If you set `GOBIN`, add that directory to PATH instead. Only run checks in
+trusted projects. Go tests execute project code, and Go may fetch dependencies.
+
+## Choose the scope
+
+| Command | Scope |
+| --- | --- |
+| `codex-go-gate check --changed` | Net working tree changes against HEAD, including staged, unstaged and non-ignored untracked files |
+| `codex-go-gate check --changed --base origin/main` | Changes since the merge base with a locally available Git ref, including working tree edits |
+| `codex-go-gate check --race --min-cover 80` | Full module, race detector, at least 80% statement coverage |
+| `codex-go-gate check --json --timeout 5m` | Full module, structured report, five-minute overall deadline |
+
+The gate stops on the first failing step.
+
+1. `gofmt -l` lists files that need formatting. It leaves source files untouched.
+2. `go vet -mod=readonly` checks the selected packages.
+3. `go test -mod=readonly -count=1` runs tests without reusing cached test results.
+4. With `--min-cover`, the gate divides covered statements by all measured statements across the selected packages. An empty profile fails a positive threshold. The default of zero disables the threshold.
+
+Use `--race` on a platform supporting Go's race detector with a C toolchain.
+The overall deadline defaults to 10 minutes. Go's own test timeouts still apply.
+The gate clears inherited `GOFLAGS` for Go commands so an ambient test filter
+cannot silently skip failures. It uses the current platform, workspace and
+default build tags. Run separate checks for other build configurations.
+
+### How change detection works
+
+The module root must also be the Git root in changed mode. The gate compares
+the tree on disk, so an unstaged edit can supersede a staged edit. It uses
+`go list -deps -test` to follow reverse imports transitively and account for
+embedded Go sources. It formats only changed sources in a targeted run.
+
+Deleted paths, renames, non-Go changes (including documentation and assets)
+and unmapped directories trigger a full check. A clean diff returns
+`skipped`. An invalid ref, incomplete Git history preventing a merge-base
+calculation, or a broken package graph returns an error.
+
+Full checks use `./...` in one module. Formatting excludes nested modules,
+vendor, testdata, symlinks and names beginning with a dot or underscore.
+Run the CLI separately in each module. Changes to external services or
+runtime file reads can fall outside the import graph. Use a full check before
+merging. Projects that require vendored builds or custom tags need their
+own additional checks.
+
+## Use with Codex and GitHub Actions
+
+```sh
+codex-go-gate init --dry-run --ci
+codex-go-gate init --ci
+```
+
+- `init` installs [the skill](internal/setup/templates/SKILL.md) at
+  `.agents/skills/go-gate/SKILL.md`. In Codex CLI, ask
+  **$go-gate verify my changes before handoff**. A skill guides the agent.
+  It does not enforce branch protection.
+- `--ci` also creates [a workflow](internal/setup/templates/go-gate.yml)
+  for a module at the repository root. Commit it to check pushes and pull
+  requests with read-only repository permissions. Set the check as required
+  in your repository rules if you want it to block merges.
+- Identical files are left intact. Conflicts and symlinks stop installation.
+  Existing `AGENTS.md` files stay untouched. In a sandbox, use a writable
+  temporary `GOCACHE` and make the installed binary available on PATH.
+
+## Automate decisions
+
+A successful validation exits **0**. A clean diff also exits **0** and is
+reported as `skipped`. A failed step exits **1**. Usage, module, installation
+and planning errors exit **2**. For machine consumers, put `--json` first
+after `check` and inspect `status` as well as the exit code.
+
+```json
+{
+  "status": "skipped",
+  "scope": {"files": [], "packages": [], "reason": "no changes"},
+  "checks": []
+}
+```
+
+Each executed check contains `name`, `status`, `duration_ms` and optional
+`output` with up to the last 64 KiB of command logs. Treat logs as project
+data. Review them before sharing.
+
+## Contributing
+
+Build the current checkout with `go build .`. Run
+`go run . check --race --min-cover 80` before sending a pull request.
+Include a minimal reproduction for bug reports and a regression test for fixes.
+When updating the skill, keep the checked-in copy and the template identical.
+
+An independent community project. Licensed under the [MIT License](LICENSE).

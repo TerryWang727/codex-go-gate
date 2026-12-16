@@ -1,0 +1,155 @@
+package scope
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func write(t *testing.T, root, file, contents string) {
+	t.Helper()
+	path := filepath.Join(root, file)
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(contents), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func repository(t *testing.T) (string, func(...string)) {
+	t.Helper()
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOFLAGS", "")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	// Keep inherited Git hook variables away from the disposable repository.
+	for _, key := range []string{"GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"} {
+		if _, ok := os.LookupEnv(key); ok {
+			t.Setenv(key, "")
+			if err := os.Unsetenv(key); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	root := filepath.Join(t.TempDir(), "space in path")
+	write(t, root, "go.mod", "module example.org/check\n\ngo 1.23\n")
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=Test", "-c", "user.email=test@example.org"}, args...)...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	git("init", "-q", "-b", "main")
+	return root, git
+}
+
+func expect(t *testing.T, root string, changed bool, base string, files, packages []string) {
+	t.Helper()
+	got, err := Resolve(context.Background(), root, changed, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.Files, files) || !slices.Equal(got.Packages, packages) || got.Reason == "" {
+		t.Fatalf("got %+v; want files %q, packages %q", got, files, packages)
+	}
+}
+
+func TestFull(t *testing.T) {
+	root := t.TempDir()
+	for _, path := range []string{"main.go", "sub/sub_test.go", "vendor/v.go", "testdata/f.go",
+		"nested/go.mod", "nested/foo.go", ".git/config.go", "_ignored/i.go", ".hidden.go", "docs.md"} {
+		write(t, root, path, "")
+	}
+	if err := os.Symlink(filepath.Join(root, "main.go"), filepath.Join(root, "link.go")); err != nil {
+		t.Logf("symlink unavailable: %v", err)
+	}
+	expect(t, root, false, "", []string{"main.go", "sub/sub_test.go"}, []string{"./..."})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := Resolve(ctx, root, false, ""); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled context: %v", err)
+	}
+}
+
+func TestImportersAndMergeBase(t *testing.T) {
+	root, git := repository(t)
+	write(t, root, "lib/lib.go", "package lib\n")
+	write(t, root, "mid/mid.go", "package mid\nimport _ \"example.org/check/lib\"\n")
+	write(t, root, "app.go", "package app\nimport _ \"example.org/check/mid\"\n")
+	write(t, root, "other/other.go", "package other\n")
+	write(t, root, "test/test.go", "package test\n")
+	write(t, root, "test/ext_test.go", "package test_test\nimport _ \"example.org/check/lib\"\n")
+	write(t, root, "local/local_test.go", "package local\nimport _ \"example.org/check/lib\"\n")
+	write(t, root, "embedded/data/data.go", "package data\n")
+	write(t, root, "embedded/embedded.go", "package embedded\nimport _ \"embed\"\n//go:embed data/*.go\nvar src string\n")
+	git("add", ".")
+	git("commit", "-qm", "initial")
+	expect(t, root, true, "", nil, nil)
+	git("branch", "feature")
+	write(t, root, "other/other.go", "package other\nconst Main = 1\n")
+	git("commit", "-qam", "main only")
+	git("checkout", "-q", "feature")
+	write(t, root, "lib/lib.go", "package lib\nconst Feature = 1\n")
+	git("commit", "-qam", "feature only")
+	expect(t, root, true, "main", []string{"lib/lib.go"}, []string{".", "./lib", "./local", "./mid", "./test"})
+
+	write(t, root, "mid/mid.go", "package mid\n")
+	git("add", "mid")
+	write(t, root, "test/test.go", "package test\nconst Test = 1\n")
+	write(t, root, "other/new file.go", "package other\n")
+	expect(t, root, true, "", []string{"mid/mid.go", "other/new file.go", "test/test.go"},
+		[]string{".", "./mid", "./other", "./test"})
+	git("add", ".")
+	git("commit", "-qm", "mixed changes")
+	write(t, root, "embedded/data/data.go", "package data\nconst Foo = true\n")
+	expect(t, root, true, "", []string{"embedded/data/data.go"}, []string{"./embedded", "./embedded/data"})
+}
+
+func TestFullFallbacks(t *testing.T) {
+	root, git := repository(t)
+	write(t, root, "lib.go", "package lib\n")
+	files := []string{"lib.go"}
+	all := []string{"./..."}
+	expect(t, root, true, "", files, all)
+	git("add", ".")
+	git("commit", "-qm", "initial")
+	write(t, root, "asset with spaces.txt", "source for go:embed\n")
+	expect(t, root, true, "", files, all)
+	git("add", ".")
+	git("commit", "-qm", "asset")
+	write(t, root, "testdata/input.go", "not a package")
+	expect(t, root, true, "", files, all)
+	git("add", ".")
+	git("commit", "-qm", "fixture")
+	git("mv", "lib.go", "new.go")
+	expect(t, root, true, "", []string{"new.go"}, all)
+	git("rm", "-f", "new.go")
+	expect(t, root, true, "", nil, all)
+}
+
+func TestBadInput(t *testing.T) {
+	root, git := repository(t)
+	write(t, root, "nested/go.mod", "module example.org/inner\n")
+	git("add", ".")
+	git("commit", "-qm", "initial")
+	for _, base := range []string{"missing-ref", "--help"} {
+		if _, err := Resolve(context.Background(), root, true, base); err == nil {
+			t.Errorf("expected invalid base %q to fail", base)
+		}
+	}
+	if _, err := Resolve(context.Background(), filepath.Join(root, "nested"), true, ""); err == nil {
+		t.Error("nested module should require full mode")
+	}
+	write(t, root, "bad.go", "package !!!")
+	if _, err := Resolve(context.Background(), root, true, ""); err == nil || !strings.Contains(err.Error(), "go list") {
+		t.Fatalf("invalid package: %v", err)
+	}
+}

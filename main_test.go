@@ -4,11 +4,27 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/TerryWang727/codex-go-gate/internal/gate"
 )
+
+func TestEntrypoint(t *testing.T) {
+	originalArgs, originalExit := os.Args, exitProcess
+	defer func() { os.Args, exitProcess = originalArgs, originalExit }()
+	os.Args = []string{"codex-go-gate", "version"}
+	code := -1
+	exitProcess = func(c int) { code = c }
+	main()
+	if code != 0 {
+		t.Fatalf("version exit = %d", code)
+	}
+}
 
 func TestArguments(t *testing.T) {
 	for _, tc := range []struct {
@@ -27,14 +43,65 @@ func TestArguments(t *testing.T) {
 	} {
 		t.Run(tc.args, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			code := run(context.Background(), strings.Fields(tc.args), &stdout, &stderr)
+			code := run(context.Background(), strings.Fields(tc.args), os.Getwd, &stdout, &stderr)
 			if code != tc.code || !strings.Contains(stdout.String()+stderr.String(), tc.text) {
 				t.Fatalf("exit %d: %s %s", code, stdout.String(), stderr.String())
 			}
-			if strings.Contains(tc.args, "--json") && !json.Valid(stdout.Bytes()) {
-				t.Fatalf("invalid JSON %q", stdout.String())
+			if strings.Contains(tc.args, "--json") && (!json.Valid(stdout.Bytes()) || stderr.Len() != 0) {
+				t.Fatalf("expected JSON only, got stdout %q stderr %q", stdout.String(), stderr.String())
+			}
+			if tc.args == "check --extra" && strings.Count(stderr.String(), "-extra") != 1 {
+				t.Fatalf("expected one flag error, got %q", stderr.String())
 			}
 		})
+	}
+}
+
+func TestModuleCommands(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	dir := t.TempDir()
+	getwd := func() (string, error) { return dir, nil }
+	assertRun := func(command string, want int, text string) {
+		t.Helper()
+		var output bytes.Buffer
+		got := run(context.Background(), []string{command}, getwd, &output, &output)
+		if got != want || !strings.Contains(output.String(), text) {
+			t.Fatalf("%s: exit %d, output %q, expected %d containing %q", command, got, output.String(), want, text)
+		}
+	}
+	write := func(name, contents string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertRun("check", 2, "go.mod")
+	write("go.mod", "invalid module directive\n")
+	assertRun("doctor", 2, "go list -m")
+	write("go.mod", "module example.org/probe\n\ngo 1.23\n")
+	write(".agents", "unrelated file")
+	assertRun("init", 2, ".agents")
+	assertRun("check", 2, "no Go sources")
+	write("probe.go", "package probe\nfunc Answer()int{return 42}\n")
+	assertRun("check", 1, "[fail] gofmt")
+
+	// The Go toolchain alone supports full checks. Only change selection needs Git.
+	t.Setenv("PATH", filepath.Join(runtime.GOROOT(), "bin"))
+	assertRun("doctor", 0, "git missing")
+	t.Setenv("PATH", t.TempDir())
+	assertRun("doctor", 2, "go")
+
+	getwd = func() (string, error) { return "", os.ErrNotExist }
+	assertRun("check", 2, os.ErrNotExist.Error())
+}
+
+func TestRenderWriteFailure(t *testing.T) {
+	r, w := io.Pipe()
+	r.Close()
+	defer w.Close()
+	var stderr bytes.Buffer
+	if code := render(w, &stderr, gate.Report{Status: "pass"}, true); code != 2 || !strings.Contains(stderr.String(), io.ErrClosedPipe.Error()) {
+		t.Fatalf("expected closed output to fail, got %d %s", code, &stderr)
 	}
 }
 

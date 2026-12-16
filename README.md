@@ -17,7 +17,7 @@ Requires Go 1.23+ with `gofmt` on PATH. Install Git for change detection.
 The CLI uses only the Go standard library. Codex and an API key are optional.
 
 ```sh
-go install github.com/TerryWang727/codex-go-gate@v0.1.0
+go install github.com/TerryWang727/codex-go-gate@v0.1.1
 # With the default Go installation directory
 export PATH="$(go env GOPATH)/bin:$PATH"
 
@@ -35,7 +35,7 @@ trusted projects. Go tests execute project code, and Go may fetch dependencies.
 | --- | --- |
 | `codex-go-gate check --changed` | Net working tree changes against HEAD, including staged, unstaged and non-ignored untracked files |
 | `codex-go-gate check --changed --base origin/main` | Changes since the merge base with a locally available Git ref, including working tree edits |
-| `codex-go-gate check --race --min-cover 80` | Full module, race detector, at least 80% statement coverage |
+| `codex-go-gate check --race --min-cover 99` | Full module, race detector, at least 99% statement coverage |
 | `codex-go-gate check --json --timeout 5m` | Full module, structured report, five-minute overall deadline |
 
 The gate stops on the first failing step.
@@ -83,11 +83,14 @@ codex-go-gate init --ci
   It does not enforce branch protection.
 - `--ci` also creates [a workflow](internal/setup/templates/go-gate.yml)
   for a module at the repository root. Commit it to check pushes and pull
-  requests with read-only repository permissions. Set the check as required
-  in your repository rules if you want it to block merges.
+  requests with read-only repository permissions and a 99% statement coverage
+  threshold. Set the check as required in your repository rules if you want
+  it to block merges.
 - Identical files are left intact. Conflicts and symlinks stop installation.
-  Existing `AGENTS.md` files stay untouched. In a sandbox, use a writable
-  temporary `GOCACHE` and make the installed binary available on PATH.
+  Existing `AGENTS.md` files stay untouched. When upgrading, compare the linked
+  templates with your local copies and merge changes explicitly. In a sandbox,
+  use a writable temporary `GOCACHE` and make the installed binary available
+  on PATH.
 
 ## Automate decisions
 
@@ -111,7 +114,7 @@ data. Review them before sharing.
 ## Contributing
 
 Build the current checkout with `go build .`. Run
-`go run . check --race --min-cover 80` before sending a pull request.
+`go run . check --race --min-cover 99` before sending a pull request.
 Include a minimal reproduction for bug reports and a regression test for fixes.
 When updating the skill, keep the checked-in copy and the template identical.
 

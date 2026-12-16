@@ -3,10 +3,13 @@ package gate
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -19,6 +22,8 @@ func TestCoverage(t *testing.T) {
 	}{
 		{data, 66.666, true},
 		{data, 66.667, false},
+		{"mode: set\na.go:1.1,1.2 99 1\na.go:2.1,2.2 1 0\n", 99, true},
+		{"mode: set\na.go:1.1,1.2 98 1\na.go:2.1,2.2 1 0\n", 99, false},
 		{"mode: set\n", 1, false},
 		{"no header", 1, false},
 		{"mode: set\njunk", 1, false},
@@ -91,4 +96,102 @@ func TestCommandTimeout(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected deadline, got %v", err)
 	}
+}
+
+func TestEmptySelection(t *testing.T) {
+	var r Report
+	if r.ready(false) || r.Status != "error" {
+		t.Fatalf("full check without packages: %+v", r)
+	}
+	dir := t.TempDir()
+	cmd := exec.Command("git", "init", "-q", "-b", "main")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("init: %v %s", err, out)
+	}
+	r = Run(context.Background(), dir, Options{Changed: true})
+	if r.Status != "skipped" || len(r.Checks) != 0 {
+		t.Fatalf("empty change set: %+v", r)
+	}
+	r = Run(context.Background(), dir, Options{Changed: true, Base: "no-such-ref"})
+	if r.Status != "error" || r.Error == "" {
+		t.Fatalf("unknown ref: %+v", r)
+	}
+}
+
+func TestProfileErrors(t *testing.T) {
+	if _, err := checkProfile(filepath.Join(t.TempDir(), "missing"), 99); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing profile: %v", err)
+	}
+	short := io.MultiReader(strings.NewReader("mode: set\np.go:1.1,2.2 1 1\n"), iotest.ErrReader(io.ErrUnexpectedEOF))
+	if _, err := coverage(short, 99); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("incomplete profile: %v", err)
+	}
+}
+
+func TestFailureStopsLaterChecks(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	dir := t.TempDir()
+	write := func(name, contents string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("go.mod", "module example.org/gates\n\ngo 1.23\n")
+	wantFailure := func(opt Options, step string, count int) string {
+		t.Helper()
+		r := Run(context.Background(), dir, opt)
+		if r.Status != "fail" || len(r.Checks) != count || r.Checks[count-1].Name != step || r.Checks[count-1].Status != "fail" {
+			t.Fatalf("expected to stop at %s: %+v", step, r)
+		}
+		return r.Checks[count-1].Output
+	}
+
+	write("f.go", "package (\n")
+	wantFailure(Options{}, "gofmt", 1)
+	write("f.go", "package f\n\nvar Value = missing\n")
+	wantFailure(Options{}, "vet", 2)
+	write("f.go", "package f\n\nfunc Twice(n int) int { return n * 2 }\n")
+	write("f_test.go", `package f
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestFailure(t *testing.T) { t.Fatal(strings.Repeat("x", 70000), "useful tail") }
+`)
+	out := wantFailure(Options{MinCover: 99}, "test", 3)
+	if !strings.HasPrefix(out, "[last 64 KiB]") || !strings.Contains(out, "useful tail") {
+		t.Fatalf("missing diagnostic in %d bytes", len(out))
+	}
+	write("f_test.go", "package f\n")
+	out = wantFailure(Options{MinCover: 99}, "coverage", 4)
+	if !strings.Contains(out, "below threshold") {
+		t.Fatalf("expected a coverage diagnostic, got %q", out)
+	}
+	// A file included only by the race build must affect the result.
+	write("race_test.go", `//go:build race
+
+package f
+
+import "testing"
+
+func TestRaceBuild(t *testing.T) { t.Fatal("race build selected") }
+`)
+	out = wantFailure(Options{Race: true}, "test", 3)
+	if !strings.Contains(out, "race build selected") && !strings.Contains(out, "-race") {
+		t.Fatalf("expected race-only test or unsupported toolchain, got %q", out)
+	}
+	t.Run("invalid temporary directory", func(t *testing.T) {
+		t.Setenv("GOTMPDIR", t.TempDir())
+		for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+			t.Setenv(key, filepath.Join(dir, "f.go"))
+		}
+		r := Run(context.Background(), dir, Options{MinCover: 99})
+		if r.Status != "error" || !strings.Contains(r.Error, "create coverage directory") {
+			t.Fatalf("expected profile setup error: %+v", r)
+		}
+	})
 }

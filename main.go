@@ -21,32 +21,35 @@ import (
 	"github.com/TerryWang727/codex-go-gate/internal/setup"
 )
 
-const version = "v0.1.0"
+const version = "v0.1.1"
 const usage = `codex-go-gate — quality checks for a single Go module
 
   codex-go-gate doctor
   codex-go-gate init [--dry-run] [--ci]
-  codex-go-gate check [--changed [--base REF]] [--json] [--race] [--min-cover 80] [--timeout 10m]
+  codex-go-gate check [--changed [--base REF]] [--json] [--race] [--min-cover 99] [--timeout 10m]
   codex-go-gate version
 
 Run at the directory containing go.mod. Use check --help for flags.
 Exit codes: 0 passed or skipped, 1 check failed, 2 usage or setup error.`
 
+var exitProcess = os.Exit
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	code := run(ctx, os.Args[1:], os.Getwd, os.Stdout, os.Stderr)
 	stop()
-	os.Exit(code)
+	exitProcess(code)
 }
 
-func run(ctx context.Context, args []string, out, stderr io.Writer) int {
+func run(ctx context.Context, args []string, getwd func() (string, error), out, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
 	cmd := args[0]
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	// Report parse errors once, through the same renderer as validation errors.
+	fs.SetOutput(io.Discard)
 	var opt gate.Options
 	var dry, ci, asJSON bool
 	var timeout time.Duration
@@ -78,6 +81,8 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) int {
 	}
 	if err := fs.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
+			fs.SetOutput(out)
+			fs.Usage()
 			return 0
 		}
 		return fail(err)
@@ -89,7 +94,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) int {
 		fmt.Fprintln(out, "codex-go-gate", version)
 		return 0
 	}
-	dir, err := os.Getwd()
+	dir, err := getwd()
 	if err != nil {
 		return fail(err)
 	}
@@ -107,7 +112,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) int {
 		}
 		return 0
 	case "doctor":
-		if err := doctor(ctx, out); err != nil {
+		if err := doctor(ctx, dir, out); err != nil {
 			return fail(err)
 		}
 		return 0
@@ -135,7 +140,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) int {
 	return render(out, stderr, gate.Run(ctx, dir, opt), asJSON)
 }
 
-func doctor(ctx context.Context, out io.Writer) error {
+func doctor(ctx context.Context, dir string, out io.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	for _, tool := range []string{"go", "gofmt", "git"} {
@@ -149,7 +154,7 @@ func doctor(ctx context.Context, out io.Writer) error {
 		}
 		fmt.Fprintln(out, tool, path)
 	}
-	data, err := runner.New(ctx, "", "go", "list", "-mod=readonly", "-m").CombinedOutput()
+	data, err := runner.New(ctx, dir, "go", "list", "-mod=readonly", "-m").CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("go list -m: %w\n%s", err, data)
 	}

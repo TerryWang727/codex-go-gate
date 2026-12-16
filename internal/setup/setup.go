@@ -18,31 +18,34 @@ var skill []byte
 var workflow []byte
 
 type target struct {
-	path string
-	data []byte
+	path    string
+	data    []byte
+	present bool
 }
 
 // Install checks all destinations before writing. A matching file is left intact.
 // The caller supplies the root of a trusted module with a stable directory tree.
 func Install(dir string, dryRun, ci bool) ([]string, error) {
-	files := []target{{".agents/skills/go-gate/SKILL.md", skill}}
+	files := []target{{path: ".agents/skills/go-gate/SKILL.md", data: skill}}
 	if ci {
-		files = append(files, target{".github/workflows/go-gate.yml", workflow})
+		files = append(files, target{path: ".github/workflows/go-gate.yml", data: workflow})
 	}
 
-	present := make([]bool, len(files))
 	for i, file := range files {
 		ok, err := file.inspect(dir)
 		if err != nil {
 			return nil, err
 		}
-		present[i] = ok
+		files[i].present = ok
 	}
+	return apply(dir, dryRun, files)
+}
 
+func apply(dir string, dryRun bool, files []target) ([]string, error) {
 	var lines []string
-	for i, file := range files {
+	for _, file := range files {
 		switch {
-		case present[i]:
+		case file.present:
 			lines = append(lines, "unchanged "+file.path)
 		case dryRun:
 			lines = append(lines, "would create "+file.path)
@@ -58,7 +61,8 @@ func Install(dir string, dryRun, ci bool) ([]string, error) {
 
 func (t target) inspect(dir string) (bool, error) {
 	path := filepath.Clean(dir)
-	for _, part := range strings.Split(t.path, "/") {
+	parts := strings.Split(t.path, "/")
+	for i := 0; ; i++ {
 		info, err := os.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
@@ -66,18 +70,17 @@ func (t target) inspect(dir string) (bool, error) {
 		if err != nil {
 			return false, err
 		}
+		if i == len(parts) {
+			return t.compare(path, info)
+		}
 		if !info.IsDir() {
 			return false, fmt.Errorf("expected a directory, refusing file or symlink: %s", path)
 		}
-		path = filepath.Join(path, part)
+		path = filepath.Join(path, parts[i])
 	}
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
+}
+
+func (t target) compare(path string, info os.FileInfo) (bool, error) {
 	if !info.Mode().IsRegular() || info.Size() != int64(len(t.data)) {
 		return false, fmt.Errorf("refusing to overwrite %s", path)
 	}

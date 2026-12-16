@@ -9,14 +9,14 @@
 需要 Go 1.23 及以上版本和 `gofmt`。增量模式还需要 Git。工具仅依赖 Go 标准库，可独立运行，无需 API Key。
 
 ```sh
-go install github.com/TerryWang727/codex-go-gate@v0.1.0
+go install github.com/TerryWang727/codex-go-gate@v0.1.1
 export PATH="$(go env GOPATH)/bin:$PATH"
 
 # 在目标项目 go.mod 所在目录执行
 codex-go-gate doctor
 codex-go-gate check --changed
 codex-go-gate check --changed --base origin/main
-codex-go-gate check --race --min-cover 80
+codex-go-gate check --race --min-cover 99
 codex-go-gate check --json --timeout 5m
 ```
 
@@ -26,7 +26,7 @@ codex-go-gate check --json --timeout 5m
 
 依次运行 `gofmt -l`、`go vet`、`go test -count=1`。首项失败即停止。格式检查只列出问题文件。可用 `--race` 启用竞态检测，需要受支持的平台及 C 编译器。
 
-- `--min-cover 80` 要求选中包的已覆盖语句占比至少为 80%，按语句总数加权。默认关闭。设置正数后，空覆盖率数据也会失败。
+- `--min-cover 99` 要求选中包的已覆盖语句占比至少为 99%，按语句总数加权。默认关闭。设置正数后，空覆盖率数据也会失败。
 - `--changed` 要求模块根目录与 Git 根目录一致。默认比较工作区与 HEAD，包括暂存、未暂存和未被忽略的新文件。检查以磁盘内容为准。指定 `--base` 时从共同祖先开始比较。
 - 删除、重命名、非 Go 变更或无法映射的目录触发全量检查。基准分支不存在或依赖图解析失败会报错。增量模式无法追踪所有运行时依赖，合并前请运行全量检查。
 - 每次检查一个模块。全量格式检查跳过嵌套模块、vendor、testdata、符号链接，以及名称以点或下划线开头的文件和目录。
@@ -41,7 +41,7 @@ codex-go-gate init --ci
 
 `init` 创建 `.agents/skills/go-gate/SKILL.md`。在 Codex CLI 中输入「$go-gate 检查本次变更，交付前跑全量」。沙箱中需要可写的临时 `GOCACHE` 和可执行的门禁命令。
 
-`--ci` 额外创建 `.github/workflows/go-gate.yml`，适用于根目录有 go.mod 的项目。提交后自动检查 push 和 PR。需要阻止失败合并时，在 GitHub 仓库规则中将此检查设为必需。重复安装会跳过相同文件，冲突或符号链接会阻止安装，不修改 `AGENTS.md`。
+`--ci` 额外创建 `.github/workflows/go-gate.yml`，适用于根目录有 go.mod 的项目。提交后自动检查 push 和 PR，语句覆盖率最低为 99%。需要阻止失败合并时，在 GitHub 仓库规则中将此检查设为必需。重复安装会跳过相同文件，冲突或符号链接会阻止安装，不修改 `AGENTS.md`。升级时请对照仓库中的模板合并本地改动。
 
 ## 结果
 

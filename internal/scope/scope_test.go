@@ -1,7 +1,9 @@
 package scope
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -151,5 +153,103 @@ func TestBadInput(t *testing.T) {
 	write(t, root, "bad.go", "package !!!")
 	if _, err := Resolve(context.Background(), root, true, ""); err == nil || !strings.Contains(err.Error(), "go list") {
 		t.Fatalf("invalid package: %v", err)
+	}
+}
+
+func TestMissingRoot(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "gone")
+	ctx := context.Background()
+	if _, err := Resolve(ctx, missing, false, ""); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("resolving missing module: %v", err)
+	}
+	// A checkout may also disappear after the initial path resolution.
+	if _, err := full(ctx, missing, "full module"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("walking missing module: %v", err)
+	}
+}
+
+func TestDirectoryReplaced(t *testing.T) {
+	root, git := repository(t)
+	write(t, root, "sub/lib.go", "package sub\n")
+	git("add", ".")
+	// Ignore the replacement file so Git only reports the tracked deletion.
+	write(t, root, ".gitignore", "/sub\n")
+	git("add", ".gitignore")
+	git("commit", "-qm", "initial")
+	sub := filepath.Join(root, "sub")
+	if err := os.Rename(sub, filepath.Join(t.TempDir(), "saved")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, root, "sub", "not a directory")
+	var pathErr *os.PathError
+	if err := descend(sub); !errors.As(err, &pathErr) || filepath.Base(pathErr.Path) != "go.mod" {
+		t.Fatalf("must propagate a failed module boundary check: %v", err)
+	}
+	_, err := Resolve(context.Background(), root, true, "")
+	if !errors.As(err, &pathErr) || filepath.Base(pathErr.Path) != "lib.go" {
+		t.Fatalf("must report the inaccessible path returned by Git: %v", err)
+	}
+}
+
+func TestGitCancellation(t *testing.T) {
+	root, git := repository(t)
+	git("add", ".")
+	git("commit", "-qm", "initial")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := Resolve(ctx, root, true, ""); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled before resolving repository: %v", err)
+	}
+	for _, stop := range []string{"rev-parse", "diff", "ls-files"} {
+		t.Run(stop, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			run := func(args ...string) ([]byte, error) {
+				if ctx.Err() != nil {
+					t.Fatalf("attempted git %s after cancellation", args[0])
+				}
+				if args[0] == stop {
+					cancel()
+				}
+				return output(ctx, root, "git", args...)
+			}
+			// In particular, an interrupted HEAD lookup must not be mistaken
+			// for a repository with no commits.
+			if _, err := changedFiles(run, ""); !errors.Is(err, context.Canceled) {
+				t.Fatalf("lost cancellation at git %s: %v", stop, err)
+			}
+		})
+	}
+}
+
+func TestDisjointHistory(t *testing.T) {
+	root, git := repository(t)
+	git("add", ".")
+	git("commit", "-qm", "initial")
+	git("checkout", "--orphan", "unrelated")
+	git("commit", "-qm", "other history")
+	_, err := Resolve(context.Background(), root, true, "main")
+	if err == nil || !strings.Contains(err.Error(), "git merge-base") {
+		t.Fatalf("expected missing merge base: %v", err)
+	}
+}
+
+func TestUnusablePackageGraph(t *testing.T) {
+	root := t.TempDir()
+	dirs := map[string]bool{root: true}
+	if _, err := selectPackages([]byte(`{"ImportPath":`), root, dirs); err == nil {
+		t.Fatal("truncated go list output must fail")
+	}
+	// An outside match must trigger a full fallback even when every changed
+	// local package has already been matched.
+	var raw bytes.Buffer
+	enc := json.NewEncoder(&raw)
+	for _, dir := range []string{root, t.TempDir()} {
+		if err := enc.Encode(map[string]any{"Dir": dir, "ImportPath": filepath.Base(dir), "Match": []string{"./..."}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if targets, err := selectPackages(raw.Bytes(), root, dirs); err != nil || len(targets) != 0 {
+		t.Fatalf("expected full fallback, got %q, %v", targets, err)
 	}
 }

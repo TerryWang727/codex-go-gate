@@ -71,6 +71,22 @@ func hidden(name string) bool {
 	return strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")
 }
 
+// descend skips directories outside the current module or ignored by Go.
+func descend(path string) error {
+	name := filepath.Base(path)
+	if hidden(name) || name == "testdata" || name == "vendor" {
+		return fs.SkipDir
+	}
+	_, err := os.Lstat(filepath.Join(path, "go.mod"))
+	if err == nil {
+		return fs.SkipDir
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 func full(ctx context.Context, root, reason string) (Plan, error) {
 	plan := Plan{[]string{}, []string{"./..."}, reason}
 	err := fs.WalkDir(os.DirFS(root), ".", func(path string, d fs.DirEntry, err error) error {
@@ -80,17 +96,11 @@ func full(ctx context.Context, root, reason string) (Plan, error) {
 		if ctx.Err() != nil || path == "." {
 			return ctx.Err()
 		}
-		name := d.Name()
 		if d.IsDir() {
-			if hidden(name) || name == "testdata" || name == "vendor" {
-				return fs.SkipDir
-			}
-			if _, err := os.Lstat(filepath.Join(root, path, "go.mod")); err == nil {
-				return fs.SkipDir
-			} else if !errors.Is(err, fs.ErrNotExist) {
-				return err
-			}
-		} else if d.Type().IsRegular() && !hidden(name) && strings.HasSuffix(name, ".go") {
+			return descend(filepath.Join(root, path))
+		}
+		name := d.Name()
+		if d.Type().IsRegular() && !hidden(name) && strings.HasSuffix(name, ".go") {
 			plan.Files = append(plan.Files, path)
 		}
 		return nil
@@ -125,6 +135,10 @@ func changes(ctx context.Context, root, base string) ([]string, error) {
 	if len(bytes.TrimRight(prefix, "\r\n")) != 0 {
 		return nil, errors.New("changed mode requires the module root to be the Git root")
 	}
+	return changedFiles(git, base)
+}
+
+func changedFiles(git func(...string) ([]byte, error), base string) ([]string, error) {
 	ref := "HEAD"
 	if base != "" {
 		if strings.HasPrefix(base, "-") {
@@ -174,6 +188,10 @@ func affected(ctx context.Context, root string, dirs map[string]bool) ([]string,
 	if err != nil {
 		return nil, err
 	}
+	return selectPackages(raw, root, dirs)
+}
+
+func selectPackages(raw []byte, root string, dirs map[string]bool) ([]string, error) {
 	importers := make(map[string][]string)
 	targets := make(map[string]string)
 	missing := maps.Clone(dirs)

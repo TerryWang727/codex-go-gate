@@ -64,18 +64,34 @@ func Run(ctx context.Context, dir string, opt Options) (r Report) {
 		return
 	}
 	r.Scope = plan
+	if r.ready(opt.Changed) {
+		if err := r.verify(ctx, dir, opt); err != nil {
+			r.problem(err)
+		}
+	}
+	return
+}
+
+// An empty scope is a valid skip only for an empty change set.
+func (r *Report) ready(changed bool) bool {
+	plan := r.Scope
 	if len(plan.Packages) == 0 {
-		if opt.Changed && len(plan.Files) == 0 {
+		if changed && len(plan.Files) == 0 {
 			r.Status = "skipped"
 		} else {
 			r.problem(errors.New("no packages selected"))
 		}
-		return
+		return false
 	}
 	if len(plan.Files) == 0 {
 		r.problem(errors.New("no Go sources found in this module"))
-		return
+		return false
 	}
+	return true
+}
+
+func (r *Report) verify(ctx context.Context, dir string, opt Options) (err error) {
+	plan := r.Scope
 	if !r.step("gofmt", func() (string, error) {
 		// Batch file names so large modules do not exceed OS argument limits.
 		for files := plan.Files; len(files) > 0; {
@@ -95,12 +111,12 @@ func Run(ctx context.Context, dir string, opt Options) (r Report) {
 		}
 		return "", nil
 	}) {
-		return
+		return nil
 	}
 	if !r.step("vet", func() (string, error) {
 		return command(ctx, dir, "go", append([]string{"vet", "-mod=readonly"}, plan.Packages...)...)
 	}) {
-		return
+		return nil
 	}
 
 	args := []string{"test", "-mod=readonly", "-count=1"}
@@ -111,34 +127,33 @@ func Run(ctx context.Context, dir string, opt Options) (r Report) {
 	if opt.MinCover > 0 {
 		tmp, err := os.MkdirTemp("", "go-gate-")
 		if err != nil {
-			r.problem(err)
-			return
+			return fmt.Errorf("create coverage directory: %w", err)
 		}
-		defer func() {
-			if err := os.RemoveAll(tmp); err != nil {
-				r.problem(err)
-			}
-		}()
+		defer func() { err = errors.Join(err, os.RemoveAll(tmp)) }()
 		profile = filepath.Join(tmp, "coverage.out")
 		args = append(args, "-coverprofile="+profile)
 	}
 	if !r.step("test", func() (string, error) {
 		return command(ctx, dir, "go", append(args, plan.Packages...)...)
 	}) {
-		return
+		return nil
 	}
 	if profile != "" && !r.step("coverage", func() (string, error) {
-		file, err := os.Open(profile)
-		if err != nil {
-			return "", err
-		}
-		defer file.Close()
-		return coverage(file, opt.MinCover)
+		return checkProfile(profile, opt.MinCover)
 	}) {
-		return
+		return nil
 	}
 	r.Status = "pass"
-	return
+	return nil
+}
+
+func checkProfile(path string, minCover float64) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	return coverage(file, minCover)
 }
 
 // Compare exact statement counts instead of rounded per-package percentages.

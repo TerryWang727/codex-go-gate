@@ -20,6 +20,8 @@ import (
 
 // Plan uses slash-separated, module-relative files and Go package patterns.
 type Plan struct {
+	// Changes preserves the original diff when Files expands to the full module.
+	Changes  []string `json:"-"`
 	Files    []string `json:"files"`
 	Packages []string `json:"packages"`
 	Reason   string   `json:"reason"`
@@ -40,8 +42,14 @@ func Resolve(ctx context.Context, dir string, changed bool, base string) (Plan, 
 		return Plan{}, err
 	}
 	if len(files) == 0 {
-		return Plan{[]string{}, []string{}, "no changes"}, nil
+		return Plan{Files: []string{}, Packages: []string{}, Reason: "no changes"}, nil
 	}
+	plan, err := planChanges(ctx, root, files)
+	plan.Changes = files
+	return plan, err
+}
+
+func planChanges(ctx context.Context, root string, files []string) (Plan, error) {
 	dirs := make(map[string]bool)
 	for _, file := range files {
 		if !strings.HasSuffix(file, ".go") || hidden(filepath.Base(file)) {
@@ -64,7 +72,7 @@ func Resolve(ctx context.Context, dir string, changed bool, base string) (Plan, 
 	if len(packages) == 0 {
 		return full(ctx, root, "a changed directory is outside the package graph")
 	}
-	return Plan{files, packages, "changed packages and their importers (including tests)"}, nil
+	return Plan{Files: files, Packages: packages, Reason: "changed packages and their importers (including tests)"}, nil
 }
 
 func hidden(name string) bool {
@@ -88,7 +96,7 @@ func descend(path string) error {
 }
 
 func full(ctx context.Context, root, reason string) (Plan, error) {
-	plan := Plan{[]string{}, []string{"./..."}, reason}
+	plan := Plan{Files: []string{}, Packages: []string{"./..."}, Reason: reason}
 	err := fs.WalkDir(os.DirFS(root), ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err

@@ -13,11 +13,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TerryWang727/codex-go-gate/internal/memory"
 	"github.com/TerryWang727/codex-go-gate/internal/runner"
 	"github.com/TerryWang727/codex-go-gate/internal/scope"
 )
 
 type Options struct {
+	Memory   bool
 	Changed  bool
 	Base     string
 	Race     bool
@@ -32,10 +34,11 @@ type Check struct {
 }
 
 type Report struct {
-	Status string     `json:"status"`
-	Scope  scope.Plan `json:"scope"`
-	Checks []Check    `json:"checks"`
-	Error  string     `json:"error,omitempty"`
+	Memory *memory.Recall `json:"memory,omitempty"`
+	Status string         `json:"status"`
+	Scope  scope.Plan     `json:"scope"`
+	Checks []Check        `json:"checks"`
+	Error  string         `json:"error,omitempty"`
 }
 
 func (r *Report) problem(err error) {
@@ -64,12 +67,38 @@ func Run(ctx context.Context, dir string, opt Options) (r Report) {
 		return
 	}
 	r.Scope = plan
-	if r.ready(opt.Changed) {
-		if err := r.verify(ctx, dir, opt); err != nil {
-			r.problem(err)
+	if !r.ready(opt.Changed) {
+		return
+	}
+	if err := r.verify(ctx, dir, opt); err != nil {
+		r.problem(err)
+		return
+	}
+	// History is advisory: only compare after verification and never
+	// remember a canceled run, a planning error or an empty diff.
+	if opt.Memory && len(plan.Changes) > 0 && ctx.Err() == nil {
+		if err := r.remember(ctx, dir, opt); err != nil {
+			r.Error = fmt.Sprintf("record memory: %v", err)
+			if r.Status == "pass" {
+				r.Status = "error"
+			}
 		}
 	}
 	return
+}
+
+func (r *Report) remember(ctx context.Context, dir string, opt Options) error {
+	store, err := memory.Open(ctx, dir)
+	if err != nil {
+		return err
+	}
+	entry := memory.Entry{At: time.Now().UTC(), Files: r.Scope.Changes, Packages: r.Scope.Packages,
+		Base: opt.Base, Race: opt.Race, MinCover: opt.MinCover, Status: r.Status}
+	if r.Status == "fail" {
+		entry.FailedStep = r.Checks[len(r.Checks)-1].Name
+	}
+	r.Memory, err = store.Record(entry)
+	return err
 }
 
 // An empty scope is a valid skip only for an empty change set.

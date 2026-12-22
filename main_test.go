@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -114,4 +115,44 @@ func TestRender(t *testing.T) {
 			t.Fatalf("exit %d: %s", got, out.String())
 		}
 	}
+}
+
+func TestMemoryCommand(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GIT_DIR", filepath.Join(dir, ".git"))
+	t.Setenv("GIT_WORK_TREE", dir)
+	t.Setenv("GIT_INDEX_FILE", filepath.Join(dir, ".git", "index"))
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assert := func(args string, want int, contains string) {
+		t.Helper()
+		var output bytes.Buffer
+		code := run(context.Background(), strings.Fields(args), func() (string, error) { return dir, nil }, &output, &output)
+		if code != want || !strings.Contains(output.String(), contains) {
+			t.Fatalf("%s: got %d %s", args, code, output.String())
+		}
+	}
+	write("go.mod", "module example.org/demo\n\ngo 1.23\n")
+	assert("memory", 2, "locate Git")
+	assert("check --memory", 2, "requires --changed")
+	cmd := exec.Command("git", "init", "-q", "-b", "main")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	assert("memory", 0, "no recorded checks")
+	assert("memory --json", 0, "[]")
+	write("calc.go", "package calc\nfunc Double(n int)int{return n*2}\n")
+	assert("check --changed", 1, "[fail] gofmt")
+	assert("memory --json", 0, "[]")
+	assert("check --changed --memory", 1, "memory: first")
+	assert("check --changed --memory", 1, "previous:")
+	assert("memory", 0, `step="gofmt"`)
+	assert("memory --json", 0, `"min_cover":100`)
+	write(".git/codex-go-gate-memory-v1.json", "broken")
+	assert("memory --json", 2, "read memory")
 }

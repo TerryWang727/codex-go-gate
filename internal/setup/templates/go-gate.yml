@@ -20,6 +20,6 @@ jobs:
           go-version: 'stable'
           cache: false
       - name: Install the gate
-        run: GOBIN="$RUNNER_TEMP" go install github.com/TerryWang727/codex-go-gate@v0.1.1
+        run: GOBIN="$RUNNER_TEMP" go install github.com/TerryWang727/codex-go-gate@v0.2.0
       - name: Check the full Go module
-        run: '"$RUNNER_TEMP/codex-go-gate" check --min-cover 99'
+        run: '"$RUNNER_TEMP/codex-go-gate" check --min-cover 100'

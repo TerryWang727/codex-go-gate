@@ -29,6 +29,6 @@ jobs:
         run: |
           go build -o "$RUNNER_TEMP/codex-go-gate" .
           "$RUNNER_TEMP/codex-go-gate" doctor
-          "$RUNNER_TEMP/codex-go-gate" check --race --min-cover 99
+          "$RUNNER_TEMP/codex-go-gate" check --race --min-cover 100
       - name: Compare the installed skill with the source template
         run: cmp .agents/skills/go-gate/SKILL.md internal/setup/templates/SKILL.md

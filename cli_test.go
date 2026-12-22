@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -109,6 +111,65 @@ func TestDouble(t *testing.T) {
 		})
 	}
 
+	t.Run("memory across processes and default threshold", func(t *testing.T) {
+		dir := module(t, implementation)
+		t.Setenv("GIT_DIR", filepath.Join(dir, ".git"))
+		t.Setenv("GIT_WORK_TREE", dir)
+		t.Setenv("GIT_INDEX_FILE", filepath.Join(dir, ".git", "index"))
+		git := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", append([]string{"-c", "user.name=Test", "-c", "user.email=test@example.org", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + t.TempDir()}, args...)...)
+			cmd.Dir = dir
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v %s", args, err, out)
+			}
+		}
+		git("init", "-q", "-b", "main")
+		git("add", ".")
+		git("commit", "-qm", "fixture")
+		// 100 statements in 100 functions. Change only the test file between runs.
+		var src bytes.Buffer
+		src.WriteString(implementation)
+		for i := 1; i <= 99; i++ {
+			fmt.Fprintf(&src, "\nfunc Value%d() int { return %d }\n", i, i)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "calc.go"), src.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		check := func(covered, exit int, transition string) {
+			t.Helper()
+			var tests bytes.Buffer
+			tests.WriteString(test + "\nfunc TestValues(t *testing.T) {\n")
+			for i := 1; i < covered; i++ {
+				fmt.Fprintf(&tests, "\tValue%d()\n", i)
+			}
+			tests.WriteString("}\n")
+			if err := os.WriteFile(filepath.Join(dir, "calc_test.go"), tests.Bytes(), 0600); err != nil {
+				t.Fatal(err)
+			}
+			out := run(t, dir, exit, "check", "--json", "--changed", "--memory")
+			var report struct {
+				Memory struct{ Transition string }
+				Checks []struct{ Name, Output string }
+			}
+			if err := json.Unmarshal(out, &report); err != nil || report.Memory.Transition != transition || len(report.Checks) != 4 ||
+				report.Checks[3].Name != "coverage" || !strings.Contains(report.Checks[3].Output, fmt.Sprintf("(%d/100 statements), minimum 100%%", covered)) {
+				t.Fatalf("unexpected check: %v %s", err, out)
+			}
+		}
+		check(99, 1, "first")
+		check(100, 0, "recovered")
+		check(99, 1, "regressed")
+		history := run(t, dir, 0, "memory", "--json")
+		var entries []struct {
+			Status     string `json:"status"`
+			FailedStep string `json:"failed_step"`
+		}
+		if err := json.Unmarshal(history, &entries); err != nil || len(entries) != 3 || entries[0].FailedStep != "coverage" || entries[1].Status != "pass" ||
+			bytes.Contains(history, []byte("Value99")) || bytes.Contains(history, []byte("output")) || bytes.Contains(history, []byte(dir)) {
+			t.Fatalf("unexpected stored data: %v %s", err, history)
+		}
+	})
 	t.Run("usage", func(t *testing.T) {
 		dir := module(t, implementation)
 		run(t, dir, 2, "check", "--unknown")

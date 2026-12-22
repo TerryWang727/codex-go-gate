@@ -17,7 +17,7 @@ Requires Go 1.23+ with `gofmt` on PATH. Install Git for change detection.
 The CLI uses only the Go standard library. Codex and an API key are optional.
 
 ```sh
-go install github.com/TerryWang727/codex-go-gate@v0.1.1
+go install github.com/TerryWang727/codex-go-gate@v0.2.0
 # With the default Go installation directory
 export PATH="$(go env GOPATH)/bin:$PATH"
 
@@ -35,7 +35,7 @@ trusted projects. Go tests execute project code, and Go may fetch dependencies.
 | --- | --- |
 | `codex-go-gate check --changed` | Net working tree changes against HEAD, including staged, unstaged and non-ignored untracked files |
 | `codex-go-gate check --changed --base origin/main` | Changes since the merge base with a locally available Git ref, including working tree edits |
-| `codex-go-gate check --race --min-cover 99` | Full module, race detector, at least 99% statement coverage |
+| `codex-go-gate check --race --min-cover 100` | Full module, race detector, at least 100% statement coverage |
 | `codex-go-gate check --json --timeout 5m` | Full module, structured report, five-minute overall deadline |
 
 The gate stops on the first failing step.
@@ -43,7 +43,7 @@ The gate stops on the first failing step.
 1. `gofmt -l` lists files that need formatting. It leaves source files untouched.
 2. `go vet -mod=readonly` checks the selected packages.
 3. `go test -mod=readonly -count=1` runs tests without reusing cached test results.
-4. With `--min-cover`, the gate divides covered statements by all measured statements across the selected packages. An empty profile fails a positive threshold. The default of zero disables the threshold.
+4. The coverage check divides covered statements by all measured statements across the selected packages. An empty profile fails a positive threshold. The default is 100%. Pass `--min-cover 0` to disable the threshold.
 
 Use `--race` on a platform supporting Go's race detector with a C toolchain.
 The overall deadline defaults to 10 minutes. Go's own test timeouts still apply.
@@ -70,6 +70,43 @@ runtime file reads can fall outside the import graph. Use a full check before
 merging. Projects that require vendored builds or custom tags need their
 own additional checks.
 
+## Remember a change across runs
+
+```sh
+codex-go-gate check --changed --memory
+# Edit the files, then run a fresh check
+codex-go-gate check --json --changed --memory
+codex-go-gate memory --json
+```
+
+Memory is opt-in. Use `--memory` with `--changed`. When a run finishes, the
+gate compares it with the most recent check in the same Git worktree that
+used the same changed paths, package targets, base argument, race setting
+and coverage threshold. The original Git paths still identify a change
+when selection falls back to the full module.
+
+For example, a failing test followed by a passing check on the same paths
+returns `memory.transition = "recovered"` and
+`memory.previous.failed_step = "test"`. Other transitions are `first`,
+`still_passing`, `still_failing` and `regressed`. Matching is by scope.
+It can span commits and branches in one worktree. It does not establish
+that two edits have the same content or that a particular edit fixed a bug.
+Every run executes the checks again.
+
+`memory` lists up to 50 completed runs, newest first. Each entry includes
+the UTC time, matching fields, outcome and failed step. Source, command
+output and test logs stay out of history. Skipped, canceled and planning
+error runs add no entry. A normal check without `--memory` leaves history
+untouched.
+
+The snapshot is local to the worktree's Git metadata directory
+(`git rev-parse --absolute-git-dir`), in `codex-go-gate-memory-v1.json`.
+To forget all entries, remove only that file when no checks are running.
+A writer takes an exclusive `.lock` file and replaces the snapshot atomically.
+If the file is corrupt or locked, the gate reports the error and preserves
+the snapshot. A failed check still exits 1. An otherwise passing check
+exits 2 if recording failed.
+
 ## Use with Codex and GitHub Actions
 
 ```sh
@@ -83,7 +120,7 @@ codex-go-gate init --ci
   It does not enforce branch protection.
 - `--ci` also creates [a workflow](internal/setup/templates/go-gate.yml)
   for a module at the repository root. Commit it to check pushes and pull
-  requests with read-only repository permissions and a 99% statement coverage
+  requests with read-only repository permissions and a 100% statement coverage
   threshold. Set the check as required in your repository rules if you want
   it to block merges.
 - Identical files are left intact. Conflicts and symlinks stop installation.
@@ -114,7 +151,7 @@ data. Review them before sharing.
 ## Contributing
 
 Build the current checkout with `go build .`. Run
-`go run . check --race --min-cover 99` before sending a pull request.
+`go run . check --race --min-cover 100` before sending a pull request.
 Include a minimal reproduction for bug reports and a regression test for fixes.
 When updating the skill, keep the checked-in copy and the template identical.
 

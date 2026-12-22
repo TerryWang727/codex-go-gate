@@ -17,16 +17,18 @@ import (
 	"time"
 
 	"github.com/TerryWang727/codex-go-gate/internal/gate"
+	"github.com/TerryWang727/codex-go-gate/internal/memory"
 	"github.com/TerryWang727/codex-go-gate/internal/runner"
 	"github.com/TerryWang727/codex-go-gate/internal/setup"
 )
 
-const version = "v0.1.1"
+const version = "v0.2.0"
 const usage = `codex-go-gate — quality checks for a single Go module
 
   codex-go-gate doctor
   codex-go-gate init [--dry-run] [--ci]
-  codex-go-gate check [--changed [--base REF]] [--json] [--race] [--min-cover 99] [--timeout 10m]
+  codex-go-gate check [--changed [--base REF] [--memory]] [--json] [--race] [--min-cover 100] [--timeout 10m]
+  codex-go-gate memory [--json]
   codex-go-gate version
 
 Run at the directory containing go.mod. Use check --help for flags.
@@ -61,12 +63,15 @@ func run(ctx context.Context, args []string, getwd func() (string, error), out, 
 	case "init":
 		fs.BoolVar(&dry, "dry-run", false, "show planned changes without writing files")
 		fs.BoolVar(&ci, "ci", false, "also create a GitHub Actions workflow")
+	case "memory":
+		fs.BoolVar(&asJSON, "json", false, "print recent checks as JSON")
 	case "check":
+		fs.BoolVar(&opt.Memory, "memory", false, "remember and compare completed --changed runs in this Git worktree")
 		fs.BoolVar(&asJSON, "json", false, "write a machine-readable report to stdout")
 		fs.BoolVar(&opt.Changed, "changed", false, "select changed packages and local dependents using Git")
 		fs.StringVar(&opt.Base, "base", "", "compare changes with the merge base of REF and HEAD (requires --changed)")
 		fs.BoolVar(&opt.Race, "race", false, "run tests with Go's race detector")
-		fs.Float64Var(&opt.MinCover, "min-cover", 0, "minimum statement coverage percent across selected packages (0 disables)")
+		fs.Float64Var(&opt.MinCover, "min-cover", 100, "minimum statement coverage percent across selected packages (0 disables)")
 		fs.DurationVar(&timeout, "timeout", 10*time.Minute, "overall deadline for planning and checks")
 	default:
 		fmt.Fprintln(stderr, usage)
@@ -111,11 +116,19 @@ func run(ctx context.Context, args []string, getwd func() (string, error), out, 
 			return fail(err)
 		}
 		return 0
+	case "memory":
+		if err := showMemory(ctx, dir, out, asJSON); err != nil {
+			return fail(err)
+		}
+		return 0
 	case "doctor":
 		if err := doctor(ctx, dir, out); err != nil {
 			return fail(err)
 		}
 		return 0
+	}
+	if opt.Memory && !opt.Changed {
+		return fail(errors.New("--memory requires --changed"))
 	}
 	var baseSet bool
 	fs.Visit(func(f *flag.Flag) {
@@ -138,6 +151,27 @@ func run(ctx context.Context, args []string, getwd func() (string, error), out, 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	return render(out, stderr, gate.Run(ctx, dir, opt), asJSON)
+}
+
+func showMemory(ctx context.Context, dir string, out io.Writer, asJSON bool) error {
+	store, err := memory.Open(ctx, dir)
+	if err != nil {
+		return err
+	}
+	entries, err := store.List()
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return json.NewEncoder(out).Encode(entries)
+	}
+	if len(entries) == 0 {
+		fmt.Fprintln(out, "no recorded checks")
+	}
+	for _, entry := range entries {
+		fmt.Fprintln(out, entry)
+	}
+	return nil
 }
 
 func doctor(ctx context.Context, dir string, out io.Writer) error {
@@ -176,6 +210,12 @@ func render(out, stderr io.Writer, r gate.Report, asJSON bool) int {
 			fmt.Fprintf(out, "[%s] %s (%d ms)\n", c.Status, c.Name, c.DurationMS)
 			if c.Output != "" {
 				fmt.Fprintln(out, c.Output)
+			}
+		}
+		if m := r.Memory; m != nil {
+			fmt.Fprintln(out, "memory:", m.Transition)
+			if m.Previous != nil {
+				fmt.Fprintln(out, "previous:", m.Previous)
 			}
 		}
 		if r.Error != "" {

@@ -195,3 +195,53 @@ func TestRaceBuild(t *testing.T) { t.Fatal("race build selected") }
 		}
 	})
 }
+
+func TestRememberChanges(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GIT_DIR", filepath.Join(dir, ".git"))
+	t.Setenv("GIT_WORK_TREE", dir)
+	t.Setenv("GIT_INDEX_FILE", filepath.Join(dir, ".git", "index"))
+	var report Report
+	if err := report.remember(ctx, dir, Options{}); err == nil {
+		t.Fatal("accepted missing repository")
+	}
+	cmd := exec.Command("git", "init", "-q", "-b", "main")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("init: %v %s", err, out)
+	}
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opt := Options{Changed: true, Memory: true, MinCover: 100}
+	if r := Run(ctx, dir, opt); r.Status != "skipped" || r.Memory != nil {
+		t.Fatalf("empty diff: %+v", r)
+	}
+	write("go.mod", "module example.org/mem\n\ngo 1.23\n")
+	write("x.go", "package x\nfunc X()int{return 1}\n")
+	write("x_test.go", "package x\n\nimport \"testing\"\n\nfunc TestX(t *testing.T) { X() }\n")
+	r := Run(ctx, dir, opt)
+	if r.Status != "fail" || r.Memory == nil || r.Memory.Transition != "first" || r.Memory.Current.FailedStep != "gofmt" || len(r.Memory.Current.Files) != 3 || len(r.Scope.Files) != 2 {
+		t.Fatalf("expected original Git paths after full fallback: %+v", r)
+	}
+	write("x.go", "package x\n\nfunc X() int { return 1 }\n")
+	r = Run(ctx, dir, opt)
+	if r.Status != "pass" || r.Memory == nil || r.Memory.Transition != "recovered" || r.Memory.Previous.FailedStep != "gofmt" {
+		t.Fatalf("missing recovery: %+v", r)
+	}
+	write(".git/codex-go-gate-memory-v1.json", "[")
+	r = Run(ctx, dir, opt)
+	if r.Status != "error" || !strings.Contains(r.Error, "record memory") || r.Memory != nil {
+		t.Fatalf("history failure after pass: %+v", r)
+	}
+	write("x.go", "package x\nfunc X()int{return 1}\n")
+	r = Run(ctx, dir, opt)
+	if r.Status != "fail" || !strings.Contains(r.Error, "record memory") || r.Checks[0].Status != "fail" {
+		t.Fatalf("lost check failure: %+v", r)
+	}
+}

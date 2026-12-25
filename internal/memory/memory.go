@@ -25,6 +25,7 @@ type Entry struct {
 	Files      []string  `json:"files"`
 	Packages   []string  `json:"packages"`
 	Base       string    `json:"base,omitempty"`
+	Lint       bool      `json:"lint"`
 	Race       bool      `json:"race"`
 	MinCover   float64   `json:"min_cover"`
 	Status     string    `json:"status"`
@@ -40,7 +41,7 @@ type Recall struct {
 func compare(current Entry, history []Entry) *Recall {
 	result := &Recall{Current: current, Transition: "first"}
 	for _, prev := range history {
-		if prev.Base != current.Base || prev.Race != current.Race || prev.MinCover != current.MinCover ||
+		if prev.Base != current.Base || prev.Lint != current.Lint || prev.Race != current.Race || prev.MinCover != current.MinCover ||
 			!slices.Equal(prev.Files, current.Files) || !slices.Equal(prev.Packages, current.Packages) {
 			continue
 		}
@@ -61,8 +62,8 @@ func compare(current Entry, history []Entry) *Recall {
 }
 
 func (e Entry) String() string {
-	return fmt.Sprintf("%s %s step=%q files=%q packages=%q base=%q race=%t min-cover=%g",
-		e.At.UTC().Format(time.RFC3339), e.Status, e.FailedStep, e.Files, e.Packages, e.Base, e.Race, e.MinCover)
+	return fmt.Sprintf("%s %s step=%q files=%q packages=%q base=%q lint=%t race=%t min-cover=%g",
+		e.At.UTC().Format(time.RFC3339), e.Status, e.FailedStep, e.Files, e.Packages, e.Base, e.Lint, e.Race, e.MinCover)
 }
 
 type Store string
@@ -118,7 +119,7 @@ func readHistory(path string) ([]Entry, error) {
 }
 
 func (e Entry) valid() bool {
-	failed := slices.Contains([]string{"gofmt", "vet", "test", "coverage"}, e.FailedStep)
+	failed := slices.Contains([]string{"gofmt", "vet", "test", "coverage"}, e.FailedStep) || (e.Lint && e.FailedStep == "lint")
 	return !e.At.IsZero() && len(e.Files) > 0 && len(e.Packages) > 0 && e.MinCover >= 0 && e.MinCover <= 100 &&
 		((e.Status == "pass" && e.FailedStep == "") || (e.Status == "fail" && failed))
 }

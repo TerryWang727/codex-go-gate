@@ -23,6 +23,7 @@ type Options struct {
 	Changed  bool
 	Base     string
 	Race     bool
+	Lint     bool
 	MinCover float64
 }
 
@@ -93,7 +94,7 @@ func (r *Report) remember(ctx context.Context, dir string, opt Options) error {
 		return err
 	}
 	entry := memory.Entry{At: time.Now().UTC(), Files: r.Scope.Changes, Packages: r.Scope.Packages,
-		Base: opt.Base, Race: opt.Race, MinCover: opt.MinCover, Status: r.Status}
+		Base: opt.Base, Lint: opt.Lint, Race: opt.Race, MinCover: opt.MinCover, Status: r.Status}
 	if r.Status == "fail" {
 		entry.FailedStep = r.Checks[len(r.Checks)-1].Name
 	}
@@ -148,6 +149,13 @@ func (r *Report) verify(ctx context.Context, dir string, opt Options) (err error
 		return nil
 	}
 
+	if opt.Lint && !r.step("lint", func() (string, error) {
+		args := []string{"run", "--modules-download-mode=readonly", "--issues-exit-code=1", "--fix=false"}
+		return command(ctx, dir, "golangci-lint", append(args, plan.Packages...)...)
+	}) {
+		return nil
+	}
+
 	args := []string{"test", "-mod=readonly", "-count=1"}
 	if opt.Race {
 		args = append(args, "-race")
@@ -181,8 +189,8 @@ func checkProfile(path string, minCover float64) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer file.Close()
-	return coverage(file, minCover)
+	summary, err := coverage(file, minCover)
+	return summary, errors.Join(err, file.Close())
 }
 
 // Compare exact statement counts instead of rounded per-package percentages.

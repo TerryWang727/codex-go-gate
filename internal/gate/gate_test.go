@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -196,6 +197,40 @@ func TestRaceBuild(t *testing.T) { t.Fatal("race build selected") }
 	})
 }
 
+// A stand-in keeps go test independent of a locally installed linter.
+func installTestLinter(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	src := filepath.Join(dir, "main.go")
+	bin := filepath.Join(dir, "golangci-lint")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	const program = `package main
+
+import ("fmt"; "os"; "strings")
+
+func main() {
+ fmt.Println(strings.Join(os.Args[1:], " "))
+ if os.Getenv("GOFLAGS") != " " {
+  os.Exit(2)
+ }
+ if os.Getenv("LINT_TEST_FAIL") == "1" {
+  fmt.Println("unchecked error")
+  os.Exit(1)
+ }
+}
+`
+	if err := os.WriteFile(src, []byte(program), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("go", "build", "-o", bin, src).CombinedOutput(); err != nil {
+		t.Fatalf("build test linter: %v %s", err, out)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GOFLAGS", "-run=^$")
+}
+
 func TestRememberChanges(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -234,6 +269,24 @@ func TestRememberChanges(t *testing.T) {
 	if r.Status != "pass" || r.Memory == nil || r.Memory.Transition != "recovered" || r.Memory.Previous.FailedStep != "gofmt" {
 		t.Fatalf("missing recovery: %+v", r)
 	}
+	t.Run("lint", func(t *testing.T) {
+		installTestLinter(t)
+		lint := opt
+		lint.Lint = true
+		t.Setenv("LINT_TEST_FAIL", "1")
+		failed := Run(ctx, dir, lint)
+		if failed.Status != "fail" || len(failed.Checks) != 3 || failed.Checks[2].Name != "lint" ||
+			!strings.Contains(failed.Checks[2].Output, "unchecked error") || failed.Memory == nil ||
+			failed.Memory.Transition != "first" || !failed.Memory.Current.Lint || failed.Memory.Current.FailedStep != "lint" {
+			t.Fatalf("expected separate lint failure before tests: %+v", failed)
+		}
+		t.Setenv("LINT_TEST_FAIL", "0")
+		fixed := Run(ctx, dir, lint)
+		if fixed.Status != "pass" || len(fixed.Checks) != 5 || fixed.Checks[2].Output != "run --modules-download-mode=readonly --issues-exit-code=1 --fix=false ./..." ||
+			fixed.Checks[4].Name != "coverage" || fixed.Memory == nil || fixed.Memory.Transition != "recovered" || fixed.Memory.Previous.FailedStep != "lint" {
+			t.Fatalf("expected lint recovery and coverage: %+v", fixed)
+		}
+	})
 	write(".git/codex-go-gate-memory-v1.json", "[")
 	r = Run(ctx, dir, opt)
 	if r.Status != "error" || !strings.Contains(r.Error, "record memory") || r.Memory != nil {

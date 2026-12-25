@@ -17,7 +17,7 @@ Requires Go 1.23+ with `gofmt` on PATH. Install Git for change detection.
 The CLI uses only the Go standard library. Codex and an API key are optional.
 
 ```sh
-go install github.com/TerryWang727/codex-go-gate@v0.2.0
+go install github.com/TerryWang727/codex-go-gate@v0.3.0
 # With the default Go installation directory
 export PATH="$(go env GOPATH)/bin:$PATH"
 
@@ -29,25 +29,30 @@ codex-go-gate check
 If you set `GOBIN`, add that directory to PATH instead. Only run checks in
 trusted projects. Go tests execute project code, and Go may fetch dependencies.
 
+For `--lint`, install [golangci-lint v2.16.0](https://github.com/golangci/golangci-lint/releases/tag/v2.16.0)
+on PATH. Run `codex-go-gate doctor` to check discovery. Standalone checks
+opt in with `--lint`. The Codex skill and generated CI workflow enable it.
+
 ## Choose the scope
 
 | Command | Scope |
 | --- | --- |
 | `codex-go-gate check --changed` | Net working tree changes against HEAD, including staged, unstaged and non-ignored untracked files |
 | `codex-go-gate check --changed --base origin/main` | Changes since the merge base with a locally available Git ref, including working tree edits |
-| `codex-go-gate check --race --min-cover 100` | Full module, race detector, at least 100% statement coverage |
+| `codex-go-gate check --lint --race --min-cover 100` | Full module, lint, race detector, at least 100% statement coverage |
 | `codex-go-gate check --json --timeout 5m` | Full module, structured report, five-minute overall deadline |
 
 The gate stops on the first failing step.
 
 1. `gofmt -l` lists files that need formatting. It leaves source files untouched.
 2. `go vet -mod=readonly` checks the selected packages.
-3. `go test -mod=readonly -count=1` runs tests without reusing cached test results.
-4. The coverage check divides covered statements by all measured statements across the selected packages. An empty profile fails a positive threshold. The default is 100%. Pass `--min-cover 0` to disable the threshold.
+3. `--lint` runs `golangci-lint run` on the same packages using the project's lint configuration, read-only module mode and no automatic fixes. Findings or a missing executable fail the `lint` step with exit code 1.
+4. `go test -mod=readonly -count=1` runs tests without reusing cached test results.
+5. The coverage check divides covered statements by all measured statements across the selected packages. An empty profile fails a positive threshold. The default is 100%. Pass `--min-cover 0` to disable the threshold.
 
 Use `--race` on a platform supporting Go's race detector with a C toolchain.
 The overall deadline defaults to 10 minutes. Go's own test timeouts still apply.
-The gate clears inherited `GOFLAGS` for Go commands so an ambient test filter
+The gate clears inherited `GOFLAGS` for Go commands and the linter so an ambient test filter
 cannot silently skip failures. It uses the current platform, workspace and
 default build tags. Run separate checks for other build configurations.
 
@@ -73,19 +78,19 @@ own additional checks.
 ## Remember a change across runs
 
 ```sh
-codex-go-gate check --changed --memory
+codex-go-gate check --changed --lint --memory
 # Edit the files, then run a fresh check
-codex-go-gate check --json --changed --memory
+codex-go-gate check --json --changed --lint --memory
 codex-go-gate memory --json
 ```
 
 Memory is opt-in. Use `--memory` with `--changed`. When a run finishes, the
 gate compares it with the most recent check in the same Git worktree that
-used the same changed paths, package targets, base argument, race setting
+used the same changed paths, package targets, base argument, lint and race settings
 and coverage threshold. The original Git paths still identify a change
 when selection falls back to the full module.
 
-For example, a failing test followed by a passing check on the same paths
+Entries from v0.2.0 count as lint disabled. For example, a failing test followed by a passing check on the same paths
 returns `memory.transition = "recovered"` and
 `memory.previous.failed_step = "test"`. Other transitions are `first`,
 `still_passing`, `still_failing` and `regressed`. Matching is by scope.
@@ -120,7 +125,7 @@ codex-go-gate init --ci
   It does not enforce branch protection.
 - `--ci` also creates [a workflow](internal/setup/templates/go-gate.yml)
   for a module at the repository root. Commit it to check pushes and pull
-  requests with read-only repository permissions and a 100% statement coverage
+  requests with read-only repository permissions, checksum-verified golangci-lint and a 100% statement coverage
   threshold. Set the check as required in your repository rules if you want
   it to block merges.
 - Identical files are left intact. Conflicts and symlinks stop installation.
@@ -151,7 +156,7 @@ data. Review them before sharing.
 ## Contributing
 
 Build the current checkout with `go build .`. Run
-`go run . check --race --min-cover 100` before sending a pull request.
+`go run . check --lint --race --min-cover 100` before sending a pull request.
 Include a minimal reproduction for bug reports and a regression test for fixes.
 When updating the skill, keep the checked-in copy and the template identical.
 

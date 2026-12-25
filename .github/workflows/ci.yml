@@ -25,10 +25,18 @@ jobs:
         with:
           go-version: ${{ matrix.go }}
           cache: false
+      - name: Install golangci-lint v2.16.0
+        run: |
+          cd "$RUNNER_TEMP"
+          archive=golangci-lint-2.16.0-linux-amd64
+          curl -fsSL --retry 3 "https://github.com/golangci/golangci-lint/releases/download/v2.16.0/$archive.tar.gz" -o lint.tar.gz
+          echo '9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758  lint.tar.gz' | sha256sum --check -
+          tar -xzf lint.tar.gz "$archive/golangci-lint"
+          echo "$RUNNER_TEMP/$archive" >> "$GITHUB_PATH"
       - name: Build and check this revision
         run: |
           go build -o "$RUNNER_TEMP/codex-go-gate" .
           "$RUNNER_TEMP/codex-go-gate" doctor
-          "$RUNNER_TEMP/codex-go-gate" check --race --min-cover 100
+          "$RUNNER_TEMP/codex-go-gate" check --lint --race --min-cover 100
       - name: Compare the installed skill with the source template
         run: cmp .agents/skills/go-gate/SKILL.md internal/setup/templates/SKILL.md

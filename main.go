@@ -22,12 +22,12 @@ import (
 	"github.com/TerryWang727/codex-go-gate/internal/setup"
 )
 
-const version = "v0.2.0"
+const version = "v0.3.0"
 const usage = `codex-go-gate — quality checks for a single Go module
 
   codex-go-gate doctor
   codex-go-gate init [--dry-run] [--ci]
-  codex-go-gate check [--changed [--base REF] [--memory]] [--json] [--race] [--min-cover 100] [--timeout 10m]
+  codex-go-gate check [--changed [--base REF] [--memory]] [--json] [--lint] [--race] [--min-cover 100] [--timeout 10m]
   codex-go-gate memory [--json]
   codex-go-gate version
 
@@ -43,9 +43,33 @@ func main() {
 	exitProcess(code)
 }
 
-func run(ctx context.Context, args []string, getwd func() (string, error), out, stderr io.Writer) int {
+// Keep the first text output error so a truncated report cannot pass.
+type printer struct {
+	io.Writer
+	err error
+}
+
+func (p *printer) line(args ...any) {
+	if p.err == nil {
+		_, p.err = fmt.Fprintln(p.Writer, args...)
+	}
+}
+
+func run(ctx context.Context, args []string, getwd func() (string, error), stdout, stderr io.Writer) int {
+	out, diag := &printer{Writer: stdout}, &printer{Writer: stderr}
+	code := execute(ctx, args, getwd, out, diag)
+	if out.err != nil {
+		diag.line(out.err)
+	}
+	if out.err != nil || diag.err != nil {
+		return 2
+	}
+	return code
+}
+
+func execute(ctx context.Context, args []string, getwd func() (string, error), out, stderr *printer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, usage)
+		stderr.line(usage)
 		return 2
 	}
 	cmd := args[0]
@@ -57,7 +81,7 @@ func run(ctx context.Context, args []string, getwd func() (string, error), out, 
 	var timeout time.Duration
 	switch cmd {
 	case "help", "--help", "-h":
-		fmt.Fprintln(out, usage)
+		out.line(usage)
 		return 0
 	case "version", "--version", "-v", "doctor":
 	case "init":
@@ -70,18 +94,19 @@ func run(ctx context.Context, args []string, getwd func() (string, error), out, 
 		fs.BoolVar(&asJSON, "json", false, "write a machine-readable report to stdout")
 		fs.BoolVar(&opt.Changed, "changed", false, "select changed packages and local dependents using Git")
 		fs.StringVar(&opt.Base, "base", "", "compare changes with the merge base of REF and HEAD (requires --changed)")
+		fs.BoolVar(&opt.Lint, "lint", false, "run golangci-lint v2 on selected packages after go vet")
 		fs.BoolVar(&opt.Race, "race", false, "run tests with Go's race detector")
 		fs.Float64Var(&opt.MinCover, "min-cover", 100, "minimum statement coverage percent across selected packages (0 disables)")
 		fs.DurationVar(&timeout, "timeout", 10*time.Minute, "overall deadline for planning and checks")
 	default:
-		fmt.Fprintln(stderr, usage)
+		stderr.line(usage)
 		return 2
 	}
 	fail := func(err error) int {
 		if asJSON {
 			return render(out, stderr, gate.Report{Status: "error", Checks: []gate.Check{}, Error: err.Error()}, true)
 		}
-		fmt.Fprintln(stderr, "error:", err)
+		stderr.line("error:", err)
 		return 2
 	}
 	if err := fs.Parse(args[1:]); err != nil {
@@ -96,7 +121,7 @@ func run(ctx context.Context, args []string, getwd func() (string, error), out, 
 		return fail(fmt.Errorf("unexpected argument %q", fs.Arg(0)))
 	}
 	if cmd == "version" || cmd == "--version" || cmd == "-v" {
-		fmt.Fprintln(out, "codex-go-gate", version)
+		out.line("codex-go-gate", version)
 		return 0
 	}
 	dir, err := getwd()
@@ -110,7 +135,7 @@ func run(ctx context.Context, args []string, getwd func() (string, error), out, 
 	case "init":
 		lines, err := setup.Install(dir, dry, ci)
 		for _, line := range lines {
-			fmt.Fprintln(out, line)
+			out.line(line)
 		}
 		if err != nil {
 			return fail(err)
@@ -153,7 +178,7 @@ func run(ctx context.Context, args []string, getwd func() (string, error), out, 
 	return render(out, stderr, gate.Run(ctx, dir, opt), asJSON)
 }
 
-func showMemory(ctx context.Context, dir string, out io.Writer, asJSON bool) error {
+func showMemory(ctx context.Context, dir string, out *printer, asJSON bool) error {
 	store, err := memory.Open(ctx, dir)
 	if err != nil {
 		return err
@@ -166,62 +191,66 @@ func showMemory(ctx context.Context, dir string, out io.Writer, asJSON bool) err
 		return json.NewEncoder(out).Encode(entries)
 	}
 	if len(entries) == 0 {
-		fmt.Fprintln(out, "no recorded checks")
+		out.line("no recorded checks")
 	}
 	for _, entry := range entries {
-		fmt.Fprintln(out, entry)
+		out.line(entry)
 	}
 	return nil
 }
 
-func doctor(ctx context.Context, dir string, out io.Writer) error {
+func doctor(ctx context.Context, dir string, out *printer) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	for _, tool := range []string{"go", "gofmt", "git"} {
+	for _, tool := range []string{"go", "gofmt", "git", "golangci-lint"} {
 		path, err := exec.LookPath(tool)
 		if err != nil {
-			if tool == "git" {
-				fmt.Fprintln(out, "git missing (--changed unavailable)")
+			switch tool {
+			case "golangci-lint":
+				out.line("golangci-lint missing (--lint unavailable)")
+				continue
+			case "git":
+				out.line("git missing (--changed unavailable)")
 				continue
 			}
 			return err
 		}
-		fmt.Fprintln(out, tool, path)
+		out.line(tool, path)
 	}
 	data, err := runner.New(ctx, dir, "go", "list", "-mod=readonly", "-m").CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("go list -m: %w\n%s", err, data)
 	}
-	fmt.Fprintln(out, "module", strings.TrimSpace(string(data)))
+	out.line("module", strings.TrimSpace(string(data)))
 	return nil
 }
 
-func render(out, stderr io.Writer, r gate.Report, asJSON bool) int {
+func render(out, stderr *printer, r gate.Report, asJSON bool) int {
 	if asJSON {
 		if err := json.NewEncoder(out).Encode(r); err != nil {
-			fmt.Fprintln(stderr, err)
+			stderr.line(err)
 			return 2
 		}
 	} else {
 		if r.Scope.Reason != "" {
-			fmt.Fprintf(out, "scope: %s (%d files) %s\n", r.Scope.Reason, len(r.Scope.Files), strings.Join(r.Scope.Packages, " "))
+			out.line(fmt.Sprintf("scope: %s (%d files) %s", r.Scope.Reason, len(r.Scope.Files), strings.Join(r.Scope.Packages, " ")))
 		}
 		for _, c := range r.Checks {
-			fmt.Fprintf(out, "[%s] %s (%d ms)\n", c.Status, c.Name, c.DurationMS)
+			out.line(fmt.Sprintf("[%s] %s (%d ms)", c.Status, c.Name, c.DurationMS))
 			if c.Output != "" {
-				fmt.Fprintln(out, c.Output)
+				out.line(c.Output)
 			}
 		}
 		if m := r.Memory; m != nil {
-			fmt.Fprintln(out, "memory:", m.Transition)
+			out.line("memory:", m.Transition)
 			if m.Previous != nil {
-				fmt.Fprintln(out, "previous:", m.Previous)
+				out.line("previous:", m.Previous)
 			}
 		}
 		if r.Error != "" {
-			fmt.Fprintln(stderr, "error:", r.Error)
+			stderr.line("error:", r.Error)
 		}
-		fmt.Fprintln(out, "result:", r.Status)
+		out.line("result:", r.Status)
 	}
 	switch r.Status {
 	case "pass", "skipped":

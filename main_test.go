@@ -65,7 +65,7 @@ func TestModuleCommands(t *testing.T) {
 	assertRun := func(command string, want int, text string) {
 		t.Helper()
 		var output bytes.Buffer
-		got := run(context.Background(), []string{command}, getwd, &output, &output)
+		got := run(context.Background(), strings.Fields(command), getwd, &output, &output)
 		if got != want || !strings.Contains(output.String(), text) {
 			t.Fatalf("%s: exit %d, output %q, expected %d containing %q", command, got, output.String(), want, text)
 		}
@@ -86,9 +86,12 @@ func TestModuleCommands(t *testing.T) {
 	write("probe.go", "package probe\nfunc Answer()int{return 42}\n")
 	assertRun("check", 1, "[fail] gofmt")
 
-	// The Go toolchain alone supports full checks. Only change selection needs Git.
+	// Base checks can run without the optional tools.
 	t.Setenv("PATH", filepath.Join(runtime.GOROOT(), "bin"))
 	assertRun("doctor", 0, "git missing")
+	assertRun("doctor", 0, "golangci-lint missing")
+	write("probe.go", "package probe\n\nfunc Answer() int { return 42 }\n")
+	assertRun("check --lint --json", 1, "golangci-lint")
 	t.Setenv("PATH", t.TempDir())
 	assertRun("doctor", 2, "go")
 
@@ -98,10 +101,20 @@ func TestModuleCommands(t *testing.T) {
 
 func TestRenderWriteFailure(t *testing.T) {
 	r, w := io.Pipe()
-	r.Close()
-	defer w.Close()
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := w.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 	var stderr bytes.Buffer
-	if code := render(w, &stderr, gate.Report{Status: "pass"}, true); code != 2 || !strings.Contains(stderr.String(), io.ErrClosedPipe.Error()) {
+	if code := run(context.Background(), []string{"--help"}, os.Getwd, w, &stderr); code != 2 || !strings.Contains(stderr.String(), io.ErrClosedPipe.Error()) {
+		t.Fatalf("expected failed help output, got %d %s", code, &stderr)
+	}
+	stderr.Reset()
+	if code := render(&printer{Writer: w}, &printer{Writer: &stderr}, gate.Report{Status: "pass"}, true); code != 2 || !strings.Contains(stderr.String(), io.ErrClosedPipe.Error()) {
 		t.Fatalf("expected closed output to fail, got %d %s", code, &stderr)
 	}
 }
@@ -111,7 +124,7 @@ func TestRender(t *testing.T) {
 		var out bytes.Buffer
 		r := gate.Report{Status: status, Checks: []gate.Check{{Name: "test", Status: status, Output: "details"}}}
 		r.Scope.Reason = "full module"
-		if got := render(&out, &out, r, false); got != want || !strings.Contains(out.String(), "result: "+status) || !strings.Contains(out.String(), "details") {
+		if got := render(&printer{Writer: &out}, &printer{Writer: &out}, r, false); got != want || !strings.Contains(out.String(), "result: "+status) || !strings.Contains(out.String(), "details") {
 			t.Fatalf("exit %d: %s", got, out.String())
 		}
 	}

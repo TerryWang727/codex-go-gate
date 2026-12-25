@@ -52,6 +52,7 @@ func TestCompareMatchesOnlyEquivalentScope(t *testing.T) {
 		func(e *Entry) { e.Packages = []string{"./..."} },
 		func(e *Entry) { e.Base = "main" },
 		func(e *Entry) { e.Race = true },
+		func(e *Entry) { e.Lint = true },
 		func(e *Entry) { e.MinCover = 99 },
 	} {
 		other := sample()

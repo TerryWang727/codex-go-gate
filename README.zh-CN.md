@@ -1,6 +1,6 @@
 # codex-go-gate
 
-[English](README.md) · [版本](https://github.com/TerryWang727/codex-go-gate/releases) · [MIT](LICENSE)
+[English](README.md) · [版本](https://github.com/TerryWang727/codex-go-gate/releases) · [MITNC-1.1](LICENSE)
 
 一套命令用于本地开发、Codex 验收和 GitHub Actions。改动公共包时，自动找出直接或间接引用它的包，包括只在测试里引用它的包。合并前可运行全量检查。
 
@@ -8,8 +8,11 @@
 
 需要 Go 1.23 及以上版本和 `gofmt`。增量模式还需要 Git。工具仅依赖 Go 标准库，可独立运行，无需 API Key。
 
+下载并解压 [v0.1.0 源码包](https://github.com/TerryWang727/codex-go-gate/archive/refs/tags/v0.1.0.zip)。
+
 ```sh
-go install github.com/TerryWang727/codex-go-gate@v0.1.0
+# 在解压后的模块根目录执行
+go install .
 export PATH="$(go env GOPATH)/bin:$PATH"
 
 # 在目标项目 go.mod 所在目录执行
@@ -52,3 +55,10 @@ codex-go-gate init --ci
 | 2 | 参数、模块、安装或范围分析错误 |
 
 自动化时把 `--json` 放在 `check` 后的首位。读取 `status` 区分 `pass`、`skipped`、`fail`、`error`。输出包含检查范围、各阶段耗时和命令日志末尾最多 64 KiB，分享前请检查日志内容。
+
+## 许可证
+
+当前源码采用 [MIT + No Capture 许可证（MITNC-1.1）](LICENSE)，属于源码可用许可。第 2 条根据行为界定授权排除范围。
+
+v0.1.0 的 Git 标签已切换至 MITNC-1.1。每个版本仅更新许可证和中英文 README。此前按 MIT 分发的副本仍适用原条款。
+Go 代理可能仍提供旧副本。按版本号下载也可能出现[校验错误](https://go.dev/doc/modules/publishing)。要安装新版，请解压 GitHub 源码包后执行 `go install .`。

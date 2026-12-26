@@ -16,8 +16,11 @@ An unrelated `search` package can wait for the full run.
 Requires Go 1.23+ with `gofmt` on PATH. Install Git for change detection.
 The CLI uses only the Go standard library. Codex and an API key are optional.
 
+Download the [v0.3.0 source ZIP](https://github.com/TerryWang727/codex-go-gate/archive/refs/tags/v0.3.0.zip) and extract it.
+
 ```sh
-go install github.com/TerryWang727/codex-go-gate@v0.3.0
+# From the extracted module root
+go install .
 # With the default Go installation directory
 export PATH="$(go env GOPATH)/bin:$PATH"
 
@@ -167,11 +170,12 @@ When updating the skill, keep the checked-in copy and the template identical.
 
 ## License
 
-This independent community project uses the [MIT + No Capture License (MITNC-1.1)](LICENSE).
+This source tree uses the [MIT + No Capture License (MITNC-1.1)](LICENSE).
 It is source-available. Section 2 defines exclusions based on conduct.
 
-The `*-MITNC-1.1.zip` source editions of v0.1.0, v0.1.1, v0.2.0 and v0.3.0
-use the same license as this checkout. To install one, extract it and run
-`go install .` from the module root. The original Git tags, Go modules
-(including `@v0.3.0` above) and copies distributed under MIT retain their
-[MIT terms](https://github.com/TerryWang727/codex-go-gate/blob/v0.3.0/LICENSE).
+Git tags v0.1.0, v0.1.1, v0.2.0 and v0.3.0 now use MITNC-1.1.
+Only the license and the two READMEs changed in each tagged release.
+Copies previously distributed under MIT retain their original terms.
+Go proxies can still serve those copies. A versioned Go download may fail
+[checksum verification](https://go.dev/doc/modules/publishing).
+Use the GitHub source archive and `go install .` for the updated edition.

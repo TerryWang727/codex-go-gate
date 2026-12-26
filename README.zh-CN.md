@@ -8,8 +8,11 @@
 
 需要 Go 1.23 及以上版本和 `gofmt`。增量模式还需要 Git。工具仅依赖 Go 标准库，可独立运行，无需 API Key。
 
+下载并解压 [v0.3.0 源码包](https://github.com/TerryWang727/codex-go-gate/archive/refs/tags/v0.3.0.zip)。
+
 ```sh
-go install github.com/TerryWang727/codex-go-gate@v0.3.0
+# 在解压后的模块根目录执行
+go install .
 export PATH="$(go env GOPATH)/bin:$PATH"
 
 # 在目标项目 go.mod 所在目录执行
@@ -78,4 +81,5 @@ codex-go-gate init --ci
 
 当前源码采用 [MIT + No Capture 许可证（MITNC-1.1）](LICENSE)，属于源码可用许可。第 2 条根据行为界定授权排除范围。
 
-v0.1.0、v0.1.1、v0.2.0 和 v0.3.0 的 `*-MITNC-1.1.zip` 源码包同样采用 MITNC-1.1。解压后在模块根目录执行 `go install .` 安装。原 Git 标签、Go 模块（包括上文的 `@v0.3.0`）及此前按 MIT 分发的副本仍适用[原 MIT 条款](https://github.com/TerryWang727/codex-go-gate/blob/v0.3.0/LICENSE)。
+v0.1.0、v0.1.1、v0.2.0、v0.3.0 的 Git 标签已切换至 MITNC-1.1。每个版本仅更新许可证和中英文 README。此前按 MIT 分发的副本仍适用原条款。
+Go 代理可能仍提供旧副本。按版本号下载也可能出现[校验错误](https://go.dev/doc/modules/publishing)。要安装新版，请解压 GitHub 源码包后执行 `go install .`。

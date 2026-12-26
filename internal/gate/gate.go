@@ -3,6 +3,7 @@ package gate
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -62,7 +63,7 @@ func (r *Report) step(name string, run func() (string, error)) bool {
 // Run expects a Go module root. Skip only when change detection found no work.
 func Run(ctx context.Context, dir string, opt Options) (r Report) {
 	r.Checks = []Check{}
-	plan, err := scope.Resolve(ctx, dir, opt.Changed, opt.Base)
+	plan, err := scope.Resolve(ctx, dir, scope.Options{Changed: opt.Changed, Base: opt.Base, Race: opt.Race})
 	if err != nil {
 		r.problem(err)
 		return
@@ -144,13 +145,20 @@ func (r *Report) verify(ctx context.Context, dir string, opt Options) (err error
 		return nil
 	}
 	if !r.step("vet", func() (string, error) {
-		return command(ctx, dir, "go", append([]string{"vet", "-mod=readonly"}, plan.Packages...)...)
+		args := []string{"vet", "-mod=readonly"}
+		if opt.Race {
+			args = append(args, "-tags=race")
+		}
+		return command(ctx, dir, "go", append(args, plan.Packages...)...)
 	}) {
 		return nil
 	}
 
 	if opt.Lint && !r.step("lint", func() (string, error) {
 		args := []string{"run", "--modules-download-mode=readonly", "--issues-exit-code=1", "--fix=false"}
+		if opt.Race {
+			args = append(args, "--build-tags=race")
+		}
 		return command(ctx, dir, "golangci-lint", append(args, plan.Packages...)...)
 	}) {
 		return nil
@@ -197,21 +205,32 @@ func checkProfile(path string, minCover float64) (string, error) {
 // The location can contain spaces and drive letters, so read from the right.
 func coverage(reader io.Reader, minCover float64) (string, error) {
 	lines := bufio.NewScanner(reader)
-	if !lines.Scan() || !strings.HasPrefix(lines.Text(), "mode: ") {
+	if !lines.Scan() {
 		return "", errors.New("missing Go coverage header")
+	}
+	switch lines.Text() {
+	case "mode: set", "mode: count", "mode: atomic":
+	default:
+		return "", errors.New("invalid Go coverage mode")
 	}
 	var hit, total uint64
 	for lines.Scan() {
-		fields := strings.Fields(lines.Text())
-		n := len(fields)
-		if n < 3 {
+		// Go writes two space-delimited decimal fields at the end. Parse
+		// directly from the scanner buffer without splitting the source path.
+		line := lines.Bytes()
+		last := bytes.LastIndexByte(line, ' ')
+		if last < 1 {
 			return "", errors.New("malformed coverage record")
 		}
-		statements, err := strconv.ParseUint(fields[n-2], 10, 32)
+		prev := bytes.LastIndexByte(line[:last], ' ')
+		if prev < 1 {
+			return "", errors.New("malformed coverage record")
+		}
+		statements, err := strconv.ParseUint(string(line[prev+1:last]), 10, 32)
 		if err != nil {
 			return "", err
 		}
-		count, err := strconv.ParseUint(fields[n-1], 10, 64)
+		count, err := strconv.ParseUint(string(line[last+1:]), 10, 64)
 		if err != nil {
 			return "", err
 		}
@@ -235,21 +254,46 @@ func coverage(reader io.Reader, minCover float64) (string, error) {
 }
 
 // Keep the end of large test logs without buffering an entire build.
-type tail []byte
-
 const outputLimit = 64 << 10
+
+// Grow small logs on demand. After the buffer fills, next points to
+// the oldest byte. Reassemble in chronological order once at the end.
+type tail struct {
+	data      []byte
+	next      int
+	truncated bool
+}
 
 func (b *tail) Write(p []byte) (int, error) {
 	n := len(p)
+	if cap(b.data) < outputLimit && len(b.data)+n > 4096 {
+		data := make([]byte, len(b.data), outputLimit)
+		copy(data, b.data)
+		b.data = data
+	}
 	if n >= outputLimit {
-		*b = append((*b)[:0], p[n-outputLimit:]...)
-	} else {
-		if drop := len(*b) + n - outputLimit; drop > 0 {
-			*b = (*b)[drop:]
-		}
-		*b = append(*b, p...)
+		b.truncated = len(b.data) > 0 || n > outputLimit
+		b.data = append(b.data[:0], p[n-outputLimit:]...)
+		b.next = 0
+		return n, nil
+	}
+	take := min(n, outputLimit-len(b.data))
+	b.data = append(b.data, p[:take]...)
+	p = p[take:]
+	if len(p) > 0 {
+		b.truncated = true
+		copied := copy(b.data[b.next:], p)
+		copy(b.data, p[copied:])
+		b.next = (b.next + len(p)) % outputLimit
 	}
 	return n, nil
+}
+
+func (b *tail) String() string {
+	if !b.truncated {
+		return string(b.data)
+	}
+	return "[last 64 KiB]\n" + string(b.data[b.next:]) + string(b.data[:b.next])
 }
 
 func command(ctx context.Context, dir, name string, args ...string) (string, error) {
@@ -257,10 +301,7 @@ func command(ctx context.Context, dir, name string, args ...string) (string, err
 	var output tail
 	cmd.Stdout, cmd.Stderr = &output, &output
 	err := cmd.Run()
-	out := string(output)
-	if len(output) == outputLimit {
-		out = "[last 64 KiB]\n" + out
-	}
+	out := output.String()
 	if ctx.Err() != nil {
 		return out, ctx.Err()
 	}

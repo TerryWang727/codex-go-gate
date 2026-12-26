@@ -51,10 +51,15 @@ The gate stops on the first failing step.
 5. The coverage check divides covered statements by all measured statements across the selected packages. An empty profile fails a positive threshold. The default is 100%. Pass `--min-cover 0` to disable the threshold.
 
 Use `--race` on a platform supporting Go's race detector with a C toolchain.
+In this checkout, `--race` also selects the `race` build tag for dependency
+discovery, vet and lint. A test that imports a changed package only under
+`//go:build race` is included in `check --changed --race`. Run without
+`--race` as well to check files guarded by `//go:build !race`.
+
 The overall deadline defaults to 10 minutes. Go's own test timeouts still apply.
 The gate clears inherited `GOFLAGS` for Go commands and the linter so an ambient test filter
 cannot silently skip failures. It uses the current platform, workspace and
-default build tags. Run separate checks for other build configurations.
+selected build tags. Run separate checks for other build configurations.
 
 ### How change detection works
 

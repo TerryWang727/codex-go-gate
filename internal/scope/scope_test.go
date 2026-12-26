@@ -55,7 +55,7 @@ func repository(t *testing.T) (string, func(...string)) {
 
 func expect(t *testing.T, root string, changed bool, base string, files, packages []string) {
 	t.Helper()
-	got, err := Resolve(context.Background(), root, changed, base)
+	got, err := Resolve(context.Background(), root, Options{Changed: changed, Base: base})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestFull(t *testing.T) {
 	expect(t, root, false, "", []string{"main.go", "sub/sub_test.go"}, []string{"./..."})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := Resolve(ctx, root, false, ""); !errors.Is(err, context.Canceled) {
+	if _, err := Resolve(ctx, root, Options{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled context: %v", err)
 	}
 }
@@ -143,15 +143,15 @@ func TestBadInput(t *testing.T) {
 	git("add", ".")
 	git("commit", "-qm", "initial")
 	for _, base := range []string{"missing-ref", "--help"} {
-		if _, err := Resolve(context.Background(), root, true, base); err == nil {
+		if _, err := Resolve(context.Background(), root, Options{Changed: true, Base: base}); err == nil {
 			t.Errorf("expected invalid base %q to fail", base)
 		}
 	}
-	if _, err := Resolve(context.Background(), filepath.Join(root, "nested"), true, ""); err == nil {
+	if _, err := Resolve(context.Background(), filepath.Join(root, "nested"), Options{Changed: true}); err == nil {
 		t.Error("nested module should require full mode")
 	}
 	write(t, root, "bad.go", "package !!!")
-	if _, err := Resolve(context.Background(), root, true, ""); err == nil || !strings.Contains(err.Error(), "go list") {
+	if _, err := Resolve(context.Background(), root, Options{Changed: true}); err == nil || !strings.Contains(err.Error(), "go list") {
 		t.Fatalf("invalid package: %v", err)
 	}
 }
@@ -159,7 +159,7 @@ func TestBadInput(t *testing.T) {
 func TestMissingRoot(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "gone")
 	ctx := context.Background()
-	if _, err := Resolve(ctx, missing, false, ""); !errors.Is(err, os.ErrNotExist) {
+	if _, err := Resolve(ctx, missing, Options{}); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("resolving missing module: %v", err)
 	}
 	// A checkout may also disappear after the initial path resolution.
@@ -185,7 +185,7 @@ func TestDirectoryReplaced(t *testing.T) {
 	if err := descend(sub); !errors.As(err, &pathErr) || filepath.Base(pathErr.Path) != "go.mod" {
 		t.Fatalf("must propagate a failed module boundary check: %v", err)
 	}
-	_, err := Resolve(context.Background(), root, true, "")
+	_, err := Resolve(context.Background(), root, Options{Changed: true})
 	if !errors.As(err, &pathErr) || filepath.Base(pathErr.Path) != "lib.go" {
 		t.Fatalf("must report the inaccessible path returned by Git: %v", err)
 	}
@@ -197,7 +197,7 @@ func TestGitCancellation(t *testing.T) {
 	git("commit", "-qm", "initial")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := Resolve(ctx, root, true, ""); !errors.Is(err, context.Canceled) {
+	if _, err := Resolve(ctx, root, Options{Changed: true}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled before resolving repository: %v", err)
 	}
 	for _, stop := range []string{"rev-parse", "diff", "ls-files"} {
@@ -228,7 +228,7 @@ func TestDisjointHistory(t *testing.T) {
 	git("commit", "-qm", "initial")
 	git("checkout", "--orphan", "unrelated")
 	git("commit", "-qm", "other history")
-	_, err := Resolve(context.Background(), root, true, "main")
+	_, err := Resolve(context.Background(), root, Options{Changed: true, Base: "main"})
 	if err == nil || !strings.Contains(err.Error(), "git merge-base") {
 		t.Fatalf("expected missing merge base: %v", err)
 	}
@@ -251,5 +251,21 @@ func TestUnusablePackageGraph(t *testing.T) {
 	}
 	if targets, err := selectPackages(raw.Bytes(), root, dirs); err != nil || len(targets) != 0 {
 		t.Fatalf("expected full fallback, got %q, %v", targets, err)
+	}
+}
+
+func TestRaceImporters(t *testing.T) {
+	root, git := repository(t)
+	write(t, root, "lib/lib.go", "package lib\n")
+	write(t, root, "caller/caller.go", "package caller\n")
+	write(t, root, "caller/race_test.go", "//go:build race\n\npackage caller_test\nimport _ \"example.org/check/lib\"\n")
+	write(t, root, "other/other.go", "package other\n")
+	git("add", ".")
+	git("commit", "-qm", "initial")
+	write(t, root, "lib/lib.go", "package lib\nconst N = 1\n")
+	expect(t, root, true, "", []string{"lib/lib.go"}, []string{"./lib"})
+	plan, err := Resolve(context.Background(), root, Options{Changed: true, Race: true})
+	if err != nil || !slices.Equal(plan.Packages, []string{"./caller", "./lib"}) {
+		t.Fatalf("race-only importer missing: %+v, %v", plan, err)
 	}
 }

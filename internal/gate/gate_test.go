@@ -26,8 +26,14 @@ func TestCoverage(t *testing.T) {
 		{"mode: set\na.go:1.1,1.2 99 1\na.go:2.1,2.2 1 0\n", 99, true},
 		{"mode: set\na.go:1.1,1.2 98 1\na.go:2.1,2.2 1 0\n", 99, false},
 		{"mode: set\n", 1, false},
+		{"", 1, false},
 		{"no header", 1, false},
+		{"mode: unknown\nfile 1 1", 100, false},
 		{"mode: set\njunk", 1, false},
+		{"mode: set\n1 0", 1, false},
+		{"mode: atomic\nC:\\file name.go:1.2,3.4 123 18446744073709551615\r\n", 100, true},
+		{"mode: count\nfile 4294967296 1", 100, false},
+		{"mode: count\nfile 1 18446744073709551616", 100, false},
 		{"mode: set\nfoo N 0", 1, false},
 		{"mode: set\nfoo 1 N", 1, false},
 	} {
@@ -40,13 +46,20 @@ func TestCoverage(t *testing.T) {
 
 func TestLogLimit(t *testing.T) {
 	var log tail
-	for _, data := range []string{strings.Repeat("x", 2*outputLimit), "failure"} {
-		if n, err := log.Write([]byte(data)); n != len(data) || err != nil {
+	var all string
+	for _, data := range []string{"", "hello", strings.Repeat("x", outputLimit-5), "failure",
+		strings.Repeat("y", outputLimit-2), "end", strings.Repeat("z", 2*outputLimit), "tail"} {
+		if n, err := log.Write([]byte(data)); err != nil || n != len(data) {
 			t.Fatalf("write %d: %v", n, err)
 		}
-	}
-	if len(log) != outputLimit || !strings.HasSuffix(string(log), "failure") {
-		t.Fatal("lost tail")
+		all += data
+		want := all
+		if len(all) > outputLimit {
+			want = "[last 64 KiB]\n" + all[len(all)-outputLimit:]
+		}
+		if got := log.String(); got != want {
+			t.Fatalf("incorrect tail after %d bytes, got %d bytes", len(all), len(got))
+		}
 	}
 }
 
@@ -279,6 +292,13 @@ func TestRememberChanges(t *testing.T) {
 			!strings.Contains(failed.Checks[2].Output, "unchecked error") || failed.Memory == nil ||
 			failed.Memory.Transition != "first" || !failed.Memory.Current.Lint || failed.Memory.Current.FailedStep != "lint" {
 			t.Fatalf("expected separate lint failure before tests: %+v", failed)
+		}
+		race := lint
+		race.Race = true
+		tagged := Run(ctx, dir, race)
+		if tagged.Status != "fail" || len(tagged.Checks) != 3 || !strings.Contains(tagged.Checks[2].Output, "--build-tags=race ./...") ||
+			tagged.Memory == nil || tagged.Memory.Transition != "first" {
+			t.Fatalf("expected race-tagged lint and separate history: %+v", tagged)
 		}
 		t.Setenv("LINT_TEST_FAIL", "0")
 		fixed := Run(ctx, dir, lint)

@@ -27,29 +27,35 @@ type Plan struct {
 	Reason   string   `json:"reason"`
 }
 
+type Options struct {
+	Changed bool
+	Base    string
+	Race    bool
+}
+
 // Resolve plans checks against the working tree, including untracked files.
 // In changed mode base defaults to HEAD; explicit refs use their merge base.
-func Resolve(ctx context.Context, dir string, changed bool, base string) (Plan, error) {
+func Resolve(ctx context.Context, dir string, opt Options) (Plan, error) {
 	root, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return Plan{}, err
 	}
-	if !changed {
+	if !opt.Changed {
 		return full(ctx, root, "full module")
 	}
-	files, err := changes(ctx, root, base)
+	files, err := changes(ctx, root, opt.Base)
 	if err != nil {
 		return Plan{}, err
 	}
 	if len(files) == 0 {
 		return Plan{Files: []string{}, Packages: []string{}, Reason: "no changes"}, nil
 	}
-	plan, err := planChanges(ctx, root, files)
+	plan, err := planChanges(ctx, root, files, opt.Race)
 	plan.Changes = files
 	return plan, err
 }
 
-func planChanges(ctx context.Context, root string, files []string) (Plan, error) {
+func planChanges(ctx context.Context, root string, files []string, race bool) (Plan, error) {
 	dirs := make(map[string]bool)
 	for _, file := range files {
 		if !strings.HasSuffix(file, ".go") || hidden(filepath.Base(file)) {
@@ -65,7 +71,7 @@ func planChanges(ctx context.Context, root string, files []string) (Plan, error)
 		}
 		dirs[filepath.Dir(path)] = true
 	}
-	packages, err := affected(ctx, root, dirs)
+	packages, err := affected(ctx, root, dirs, race)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -190,9 +196,13 @@ func paths(raw []byte) []string {
 
 // affected follows the reverse import graph, including intermediate dependencies
 // outside the module. Only packages matched by ./... become check targets.
-func affected(ctx context.Context, root string, dirs map[string]bool) ([]string, error) {
-	raw, err := output(ctx, root, "go", "list", "-mod=readonly", "-deps", "-test",
-		"-json=Dir,ImportPath,Match,ForTest,Imports,EmbedFiles,TestEmbedFiles,XTestEmbedFiles", "./...")
+func affected(ctx context.Context, root string, dirs map[string]bool, race bool) ([]string, error) {
+	args := []string{"list", "-mod=readonly", "-deps", "-test",
+		"-json=Dir,ImportPath,Match,ForTest,Imports,EmbedFiles,TestEmbedFiles,XTestEmbedFiles"}
+	if race {
+		args = append(args, "-tags=race")
+	}
+	raw, err := output(ctx, root, "go", append(args, "./...")...)
 	if err != nil {
 		return nil, err
 	}

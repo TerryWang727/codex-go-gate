@@ -1,6 +1,6 @@
 # codex-go-gate
 
-[English](README.md) · [版本](https://github.com/TerryWang727/codex-go-gate/releases) · [MIT](LICENSE)
+[English](README.md) · [版本](https://github.com/TerryWang727/codex-go-gate/releases) · [MITNC-1.1](LICENSE)
 
 一套命令用于本地开发、Codex 验收和 GitHub Actions。改动公共包时，自动找出直接或间接引用它的包，包括只在测试里引用它的包。合并前可运行全量检查。
 
@@ -73,3 +73,9 @@ codex-go-gate init --ci
 | 2 | 参数、模块、安装或范围分析错误 |
 
 自动化时把 `--json` 放在 `check` 后的首位。读取 `status` 区分 `pass`、`skipped`、`fail`、`error`。输出包含检查范围、各阶段耗时和命令日志末尾最多 64 KiB，分享前请检查日志内容。
+
+## 许可证
+
+当前源码采用 [MIT + No Capture 许可证（MITNC-1.1）](LICENSE)，属于源码可用许可。第 2 条根据行为界定授权排除范围。
+
+v0.1.0、v0.1.1、v0.2.0 和 v0.3.0 的 `*-MITNC-1.1.zip` 源码包同样采用 MITNC-1.1。解压后在模块根目录执行 `go install .` 安装。原 Git 标签、Go 模块（包括上文的 `@v0.3.0`）及此前按 MIT 分发的副本仍适用[原 MIT 条款](https://github.com/TerryWang727/codex-go-gate/blob/v0.3.0/LICENSE)。

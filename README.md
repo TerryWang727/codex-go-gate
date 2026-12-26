@@ -1,7 +1,7 @@
 # codex-go-gate
 
 [![CI](https://github.com/TerryWang727/codex-go-gate/actions/workflows/ci.yml/badge.svg)](https://github.com/TerryWang727/codex-go-gate/actions/workflows/ci.yml)
-[中文说明](README.zh-CN.md) · [Releases](https://github.com/TerryWang727/codex-go-gate/releases) · [MIT](LICENSE)
+[中文说明](README.zh-CN.md) · [Releases](https://github.com/TerryWang727/codex-go-gate/releases) · [MITNC-1.1](LICENSE)
 
 Run the same Go checks from your terminal, Codex, and GitHub Actions.
 During development, test the packages touched by a change and the packages
@@ -165,4 +165,13 @@ Build the current checkout with `go build .`. Run
 Include a minimal reproduction for bug reports and a regression test for fixes.
 When updating the skill, keep the checked-in copy and the template identical.
 
-An independent community project. Licensed under the [MIT License](LICENSE).
+## License
+
+This independent community project uses the [MIT + No Capture License (MITNC-1.1)](LICENSE).
+It is source-available. Section 2 defines exclusions based on conduct.
+
+The `*-MITNC-1.1.zip` source editions of v0.1.0, v0.1.1, v0.2.0 and v0.3.0
+use the same license as this checkout. To install one, extract it and run
+`go install .` from the module root. The original Git tags, Go modules
+(including `@v0.3.0` above) and copies distributed under MIT retain their
+[MIT terms](https://github.com/TerryWang727/codex-go-gate/blob/v0.3.0/LICENSE).

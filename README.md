@@ -1,7 +1,7 @@
 # codex-go-gate
 
 [![CI](https://github.com/TerryWang727/codex-go-gate/actions/workflows/ci.yml/badge.svg)](https://github.com/TerryWang727/codex-go-gate/actions/workflows/ci.yml)
-[中文说明](README.zh-CN.md) · [Releases](https://github.com/TerryWang727/codex-go-gate/releases) · [MIT](LICENSE)
+[中文说明](README.zh-CN.md) · [Releases](https://github.com/TerryWang727/codex-go-gate/releases) · [MITNC-1.1](LICENSE)
 
 Run the same Go checks from your terminal, Codex, and GitHub Actions.
 During development, test the packages touched by a change and the packages
@@ -16,8 +16,11 @@ An unrelated `search` package can wait for the full run.
 Requires Go 1.23+ with `gofmt` on PATH. Install Git for change detection.
 The CLI uses only the Go standard library. Codex and an API key are optional.
 
+Download the [v0.1.1 source ZIP](https://github.com/TerryWang727/codex-go-gate/archive/refs/tags/v0.1.1.zip) and extract it.
+
 ```sh
-go install github.com/TerryWang727/codex-go-gate@v0.1.1
+# From the extracted module root
+go install .
 # With the default Go installation directory
 export PATH="$(go env GOPATH)/bin:$PATH"
 
@@ -118,4 +121,14 @@ Build the current checkout with `go build .`. Run
 Include a minimal reproduction for bug reports and a regression test for fixes.
 When updating the skill, keep the checked-in copy and the template identical.
 
-An independent community project. Licensed under the [MIT License](LICENSE).
+## License
+
+This source tree uses the [MIT + No Capture License (MITNC-1.1)](LICENSE).
+It is source-available. Section 2 defines exclusions based on conduct.
+
+Git tag v0.1.1 now uses MITNC-1.1.
+Only the license and the two READMEs changed in each tagged release.
+Copies previously distributed under MIT retain their original terms.
+Go proxies can still serve those copies. A versioned Go download may fail
+[checksum verification](https://go.dev/doc/modules/publishing).
+Use the GitHub source archive and `go install .` for the updated edition.
